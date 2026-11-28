@@ -92,7 +92,11 @@ tool policy. A verification failure does not roll back an already-committed edit
 
 HTTP bearer tokens must be at least 32 bytes unless the operator explicitly enables weak local-development tokens.
 `--principal-config` assigns each client an independent identity: external thread IDs and MCP Task IDs are scoped before
-they reach the shared service registry, preventing accidental or deliberate cross-principal session reuse.
+they reach the shared service registry, so one principal cannot reuse another's session or Task through the MCP protocol.
+This is protocol-level isolation, not an operating-system boundary: every principal runs as the same OS user as the
+server, so a principal whose catalog includes `BashCommand` (or `verify_command`) can read other principals'
+`token_file`s, a `--token` value in the server's process arguments, and persisted session state. Treat principals that
+share shell access as mutually trusting, and run separate Winx instances under separate OS users when they must not be.
 
 Remote first calls default to one durable session per `(principal, canonical workspace)`. This prevents stateless clients
 and cosmetic model-generated ID changes from exhausting the guardian quota. It also means parallel conversations using
