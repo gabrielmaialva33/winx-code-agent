@@ -320,9 +320,13 @@ pub fn is_symlink(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
 }
 
-/// Expands a path that starts with ~ to the user's home directory
+/// Expands a path that starts with ~ to the user's home directory. Only a
+/// bare `~` or a `~/` (Windows: also `~\`) prefix is home: `~bob` is a literal
+/// name, never another user's directory.
 pub fn expand_user(path: &str) -> String {
-    if path.starts_with('~') {
+    let tilde_home =
+        path == "~" || path.starts_with("~/") || (cfg!(windows) && path.starts_with("~\\"));
+    if tilde_home {
         // Only expand when home is known AND valid UTF-8. The old `to_str()
         // .unwrap_or("")` mapped `~/x` to `/x` (the filesystem root!) on a
         // non-UTF-8 $HOME — silently pointing at the wrong place. Leaving the
@@ -436,6 +440,17 @@ mod tests {
     fn expand_user_leaves_non_tilde_paths_untouched() {
         assert_eq!(expand_user("/abs/path"), "/abs/path");
         assert_eq!(expand_user("rel/path"), "rel/path");
+    }
+
+    #[test]
+    fn expand_user_only_expands_bare_tilde_and_tilde_slash() {
+        assert_eq!(expand_user("~bob/x"), "~bob/x");
+        assert_eq!(expand_user("a~b"), "a~b");
+        assert_eq!(expand_user("~nosuchuser"), "~nosuchuser");
+        if let Some(home) = home::home_dir().and_then(|h| h.to_str().map(String::from)) {
+            assert_eq!(expand_user("~"), home);
+            assert_eq!(expand_user("~/x"), format!("{home}/x"));
+        }
     }
 
     #[test]
