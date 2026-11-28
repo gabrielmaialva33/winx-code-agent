@@ -1,9 +1,9 @@
 //! Implementation of the `FindReferences` tool — tree-sitter symbol occurrences.
 //!
 //! Finds where an identifier is defined and referenced (called / used) across
-//! the workspace, by name. It is a *name-based* semantic lookup (it counts only
-//! real identifier occurrences, never matches inside strings or comments like a
-//! raw grep would), built on the same `tree-sitter-tags` engine as `Outline`.
+//! the workspace, by name. It matches syntax, not strings or comments, and
+//! combines the `tree-sitter-tags` engine used by `Outline` with untagged
+//! identifiers such as field names, variables, and components of scoped paths.
 //! Read-only, gitignore-aware, workspace-confined; works in every mode.
 
 use std::collections::HashMap;
@@ -93,6 +93,7 @@ fn references_with_paths(
         return Err(WinxError::FileNotFound { path: root.clone() });
     };
 
+    let mut parser = tree_sitter::Parser::new();
     let mut context = TagsContext::new();
     let mut configs: Configs = HashMap::new();
     // Two buckets: definitions are collected UNCAPPED (there are few, and losing
@@ -115,15 +116,22 @@ fn references_with_paths(
         }
         let Ok(text) = read_file_to_string(&abs, MAX_FILE_SIZE) else { continue };
         scanned += 1;
+        if !text.contains(&args.name) {
+            continue;
+        }
         let rel = rel_of(&abs, &workspace_root);
         let syms = match config_for(&mut configs, &ext) {
-            Some(config) => symbols::extract_all(&mut context, config, &text),
+            Some(config) => symbols::occurrences_for_name(
+                &mut context,
+                config,
+                &mut parser,
+                &ext,
+                &text,
+                &args.name,
+            ),
             None => continue,
         };
         for s in syms {
-            if s.name != args.name {
-                continue;
-            }
             let hit = ReferenceHit {
                 file: rel.clone(),
                 line: s.line,
@@ -302,6 +310,44 @@ mod tests {
         assert!(structured["references"].as_u64().unwrap() >= 1);
         // definition is listed first
         assert_eq!(structured["hits"][0]["is_definition"], true);
+    }
+
+    #[tokio::test]
+    async fn finds_fields_variables_and_types_in_scoped_paths() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(
+            dir.path().join("action.rs"),
+            concat!(
+                "enum Action { Command { allow_multi: bool } }\n",
+                "fn run(action: Action) {\n",
+                "    let Action::Command { allow_multi } = action;\n",
+                "    let is_background = allow_multi;\n",
+                "    if is_background { Action::Command { allow_multi }; }\n",
+                "    let not_is_background = false;\n",
+                "    let _ = \"Action is_background allow_multi\";\n",
+                "    // Action is_background allow_multi\n",
+                "}\n",
+            ),
+        )
+        .unwrap();
+        let st = state_in(&dir);
+
+        for (name, expected_definitions, expected_lines) in [
+            ("Action", 1, vec![2, 3, 5]),
+            ("allow_multi", 0, vec![1, 3, 4, 5]),
+            ("is_background", 0, vec![4, 5]),
+        ] {
+            let (_, result) = handle_tool_call(&st, args(name)).await.unwrap();
+            assert_eq!(result["definitions"], expected_definitions, "{result}");
+            let lines: Vec<_> = result["hits"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|hit| hit["is_definition"] == false)
+                .map(|hit| hit["line"].as_u64().unwrap())
+                .collect();
+            assert_eq!(lines, expected_lines, "{name}: {result}");
+        }
     }
 
     #[tokio::test]
