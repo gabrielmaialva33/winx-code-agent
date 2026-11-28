@@ -342,13 +342,41 @@ pub fn load_http_principals_with_policy(
 }
 
 pub fn load_secret_file(path: &Path) -> Result<String> {
-    let metadata = std::fs::symlink_metadata(path).map_err(|error| {
+    use std::io::Read as _;
+    // Open without following the final component and validate the opened file
+    // itself (fstat): nothing between the check and the read can swap the
+    // target. A final symlink fails the no-follow open on Unix and the
+    // reparse-point check on Windows.
+    let mut file = crate::os::open_read_nofollow(path).map_err(|error| {
+        let not_regular = error.kind() == std::io::ErrorKind::InvalidInput || {
+            #[cfg(unix)]
+            {
+                error.raw_os_error() == Some(libc::ELOOP)
+            }
+            #[cfg(not(unix))]
+            {
+                false
+            }
+        };
+        if not_regular {
+            WinxError::ConfigurationError(format!(
+                "secret path {} must be a regular, non-symlink file",
+                path.display()
+            ))
+        } else {
+            WinxError::ConfigurationError(format!(
+                "cannot inspect secret file {}: {error}",
+                path.display()
+            ))
+        }
+    })?;
+    let metadata = file.metadata().map_err(|error| {
         WinxError::ConfigurationError(format!(
             "cannot inspect secret file {}: {error}",
             path.display()
         ))
     })?;
-    if metadata.file_type().is_symlink() || !metadata.file_type().is_file() {
+    if !metadata.is_file() {
         return Err(WinxError::ConfigurationError(format!(
             "secret path {} must be a regular, non-symlink file",
             path.display()
@@ -365,7 +393,8 @@ pub fn load_secret_file(path: &Path) -> Result<String> {
             )));
         }
     }
-    let value = std::fs::read_to_string(path).map_err(|error| {
+    let mut value = String::new();
+    file.read_to_string(&mut value).map_err(|error| {
         WinxError::ConfigurationError(format!(
             "cannot read secret file {}: {error}",
             path.display()
@@ -491,6 +520,22 @@ mod tests {
             load_secret_file(&secret).expect("private token"),
             "0123456789abcdef0123456789abcdef"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn secret_file_symlink_is_rejected() {
+        use std::os::unix::fs::{symlink, PermissionsExt as _};
+
+        let directory = tempfile::TempDir::new().expect("temp directory");
+        let secret = directory.path().join("token");
+        std::fs::write(&secret, "0123456789abcdef0123456789abcdef\n").expect("write token");
+        std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600))
+            .expect("set private permissions");
+        let link = directory.path().join("token-link");
+        symlink(&secret, &link).expect("create symlink");
+        let error = load_secret_file(&link).expect_err("symlink must be refused");
+        assert!(error.to_string().contains("must be a regular, non-symlink file"), "{error}");
     }
 
     #[cfg(unix)]
