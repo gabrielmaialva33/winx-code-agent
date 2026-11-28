@@ -324,9 +324,10 @@ struct RouteSecurity {
     session_manager: Arc<LocalSessionManager>,
 }
 
-/// Upper bound on remembered transport sessions. Past it the oldest entry is
-/// evicted and its SDK session closed at the same time, so an id never
-/// outlives the record that says who may use it.
+/// Upper bound on remembered transport sessions. Past it the oldest entry
+/// leaves the recency order and its SDK session is closed, but its ownership
+/// record survives until that close completes: an evicted id must never pass
+/// as an unknown one for a different principal in between.
 const MAX_TRACKED_SESSIONS: usize = 65_536;
 
 /// Which principal created each legacy MCP transport session (`Mcp-Session-Id`).
@@ -357,8 +358,10 @@ impl SessionOwners {
     }
 
     /// Remember the creator of a freshly minted id. Returns the ids evicted
-    /// to stay within [`MAX_TRACKED_SESSIONS`]; the caller closes those SDK
-    /// sessions so a forgotten id can never be presented by anyone.
+    /// from the recency order to stay within [`MAX_TRACKED_SESSIONS`]; their
+    /// `owners` entries are kept until the caller closes the SDK session and
+    /// calls [`Self::forget`], so a still-open or still-closing id remains
+    /// bound to its creator instead of briefly becoming unknown.
     fn record(&self, session_id: &str, principal: &str) -> Vec<String> {
         let mut table = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if table.owners.contains_key(session_id) {
@@ -369,19 +372,34 @@ impl SessionOwners {
         let mut evicted = Vec::new();
         while table.order.len() > MAX_TRACKED_SESSIONS {
             if let Some(oldest) = table.order.pop_front() {
-                table.owners.remove(&oldest);
                 evicted.push(oldest);
             }
         }
         evicted
     }
 
+    /// Drop the ownership record once the SDK session is gone (or was
+    /// explicitly deleted); the id is a plain unknown id again.
     fn forget(&self, session_id: &str) {
         let mut table = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if table.owners.remove(session_id).is_some() {
             table.order.retain(|id| id != session_id);
         }
     }
+}
+
+/// Close an evicted SDK session in the background, then release its ownership
+/// record. Until `forget` runs the evicted id still belongs to its creator.
+fn close_evicted_session(
+    owners: Arc<SessionOwners>,
+    manager: Arc<LocalSessionManager>,
+    evicted: String,
+) {
+    tokio::spawn(async move {
+        let id: rmcp::transport::common::server_side_http::SessionId = Arc::from(evicted.as_str());
+        let _ = manager.close_session(&id).await;
+        owners.forget(&evicted);
+    });
 }
 
 fn session_id_header(headers: &header::HeaderMap) -> Option<String> {
@@ -472,12 +490,11 @@ async fn enforce_route_security(
     if response.status().is_success() {
         if let Some(minted) = session_id_header(response.headers()) {
             for evicted in security.session_owners.record(&minted, &principal_name) {
-                let manager = security.session_manager.clone();
-                tokio::spawn(async move {
-                    let id: rmcp::transport::common::server_side_http::SessionId =
-                        Arc::from(evicted.as_str());
-                    let _ = manager.close_session(&id).await;
-                });
+                close_evicted_session(
+                    Arc::clone(&security.session_owners),
+                    security.session_manager.clone(),
+                    evicted,
+                );
             }
         }
         if method == axum::http::Method::DELETE {
@@ -626,8 +643,8 @@ fn authenticate_request(
 ) -> Option<HttpPrincipal> {
     let header = bearer_token(request);
     let query = allow_query.then(|| query_token(request)).flatten();
-    [header, query].into_iter().flatten().find_map(|presented| {
-        principals.iter().find(|principal| principal.matches_token(presented)).cloned()
+    [header.map(String::from), query].into_iter().flatten().find_map(|presented| {
+        principals.iter().find(|principal| principal.matches_token(&presented)).cloned()
     })
 }
 
@@ -637,8 +654,11 @@ fn bearer_token(request: &Request) -> Option<&str> {
     scheme.eq_ignore_ascii_case("bearer").then_some(token.trim())
 }
 
-fn query_token(request: &Request) -> Option<&str> {
-    request.uri().query()?.split('&').find_map(|pair| pair.strip_prefix("token="))
+/// The `token=` query value, percent-decoded. `+` stays a literal plus: the
+/// query is not a form body, so tokens containing '+' survive raw or encoded.
+fn query_token(request: &Request) -> Option<String> {
+    let raw = request.uri().query()?.split('&').find_map(|pair| pair.strip_prefix("token="))?;
+    percent_encoding::percent_decode_str(raw).decode_utf8().ok().map(std::borrow::Cow::into_owned)
 }
 
 #[cfg(test)]
@@ -705,6 +725,13 @@ mod session_owner_tests {
         }
         assert_eq!(evicted, vec!["oldest".to_string()]);
         assert!(owners.owner_matches(&format!("s{}", super::MAX_TRACKED_SESSIONS - 1), "left"));
+        // Until its SDK session close finishes and `forget` runs, the evicted
+        // id is still bound to its creator — never unknown to other principals.
+        assert!(!owners.owner_matches("oldest", "right"), "evicted but not yet forgotten");
+        assert!(owners.owner_matches("oldest", "left"));
+        owners.forget("oldest");
+        assert!(owners.owner_matches("oldest", "right"), "unknown again after close");
+        assert!(owners.owner_matches("oldest", "left"));
     }
 }
 
@@ -765,6 +792,35 @@ mod tests {
         let matched = authenticate_request(&request(&query_uri, None), &principals, true)
             .expect("query principal");
         assert_eq!(matched.name(), "automation");
+    }
+
+    #[test]
+    fn query_tokens_are_percent_decoded_without_form_plus_semantics() {
+        let token = format!("+/={}", "z".repeat(29));
+        let principals =
+            vec![HttpPrincipal::new("chatgpt", &token, false).expect("valid principal")];
+
+        let encoded =
+            percent_encoding::utf8_percent_encode(&token, percent_encoding::NON_ALPHANUMERIC)
+                .to_string();
+        let uri = format!("/mcp?token={encoded}");
+        let matched = authenticate_request(&request(&uri, None), &principals, true)
+            .expect("percent-encoded token");
+        assert_eq!(matched.name(), "chatgpt");
+
+        let raw = format!("/mcp?token={token}");
+        let matched =
+            authenticate_request(&request(&raw, None), &principals, true).expect("raw token");
+        assert_eq!(matched.name(), "chatgpt");
+
+        assert!(
+            authenticate_request(&request("/mcp?token=%zz", None), &principals, true).is_none(),
+            "undecodable escapes never authenticate"
+        );
+
+        let header = request("/mcp", Some(&format!("Bearer {token}")));
+        let matched = authenticate_request(&header, &principals, true).expect("header principal");
+        assert_eq!(matched.name(), "chatgpt");
     }
 
     #[test]
