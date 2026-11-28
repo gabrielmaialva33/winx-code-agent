@@ -37,6 +37,10 @@ pub(super) async fn terminate(child: &mut tokio::process::Child) {
     let _ = child.kill().await;
 }
 
+/// Bound on one git probe. Unit tests allow more: the first `/usr/bin/git` on a
+/// macOS runner is the Xcode shim, which can take seconds under parallel load.
+const GIT_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 30 } else { 2 });
+
 async fn git(root: &Path, args: &[&str]) -> Result<Option<Vec<u8>>, &'static str> {
     let executable = if cfg!(windows) { Path::new("git.exe") } else { Path::new("/usr/bin/git") };
     let mut cmd = command(executable);
@@ -66,7 +70,7 @@ async fn git(root: &Path, args: &[&str]) -> Result<Option<Vec<u8>>, &'static str
         let status = child.wait().await.map_err(|_| "snapshot_failed")?;
         Ok(status.success().then_some(bytes))
     };
-    if let Ok(result) = tokio::time::timeout(Duration::from_secs(2), operation).await {
+    if let Ok(result) = tokio::time::timeout(GIT_TIMEOUT, operation).await {
         result
     } else {
         terminate(&mut child).await;
