@@ -2705,7 +2705,7 @@ dependencies = [
 
 [[package]]
 name = "winx-code-agent"
-version = "0.2.359"
+version = "0.2.360"
 dependencies = [
  "anyhow",
  "axum",
