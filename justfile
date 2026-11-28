@@ -70,7 +70,7 @@ msrv:
 # Dependency policy and advisories (needs cargo-deny and cargo-audit)
 deny:
     cargo deny --all-features check
-    cargo audit --deny warnings
+    cargo audit --deny warnings --ignore RUSTSEC-2026-0543
 
 # Run one fuzz target for `seconds` (needs nightly and cargo-fuzz), e.g. `just fuzz terminal 120`
 fuzz target seconds="60":

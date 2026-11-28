@@ -148,7 +148,7 @@ jobs:
         run: cargo install cargo-audit --locked --version 0.22.2
 
       - name: RustSec audit
-        run: cargo audit --deny warnings
+        run: cargo audit --deny warnings --ignore RUSTSEC-2026-0543
 
   fuzz:
     name: Fuzz targets compile

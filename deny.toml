@@ -11,7 +11,9 @@ targets = [
 yanked = "deny"
 unmaintained = "workspace"
 unsound = "all"
-ignore = []
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono 0.4 is pulled unconditionally by rmcp 3.11 (direct dep plus the schemars chrono04 feature); no maintained replacement exists upstream yet" },
+]
 
 [licenses]
 include-dev = true
@@ -45,6 +47,7 @@ skip = [
     { crate = "syn@2.0.119", reason = "landlock and several proc-macro dependencies have not migrated to syn 3" },
     { crate = "thiserror@1.0.69", reason = "portable-pty 0.9.0 pulls filedescriptor 0.8.3, which still requires thiserror 1" },
     { crate = "thiserror-impl@1.0.69", reason = "paired implementation crate for the accepted thiserror 1 dependency" },
+    { crate = "windows-link@0.2.1", reason = "windows-sys 0.61, chrono 0.4 and parking_lot_core 0.9 still require windows-link 0.2 while the windows-* 0.100 crates moved to 0.100" },
 ]
 skip-tree = []
 
