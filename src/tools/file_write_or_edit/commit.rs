@@ -503,27 +503,86 @@ pub(crate) fn write_no_follow_if_unchanged(
     content: &[u8],
     previous: Option<&str>,
 ) -> Result<()> {
-    write_no_follow_if_unchanged_with_hook(path, content, previous, || {})
+    write_no_follow_if_unchanged_with_hook(path, content, previous, || {}, || {})
 }
 
 fn write_no_follow_if_unchanged_with_hook(
     path: &Path,
     content: &[u8],
     previous: Option<&str>,
-    before_commit: impl FnOnce(),
+    before_precondition: impl FnOnce(),
+    before_persist: impl FnOnce(),
 ) -> Result<()> {
     let temporary =
         prepare_atomic_write(path, content).map_err(|error| WinxError::FileAccessError {
             path: path.to_path_buf(),
             message: format!("preparing atomic replacement: {error}"),
         })?;
-    before_commit();
+    before_precondition();
     ensure_edit_precondition(path, previous)?;
-    temporary.persist(path).map_err(|error| WinxError::FileAccessError {
-        path: path.to_path_buf(),
-        message: format!("persisting atomic replacement: {}", error.error),
+    before_persist();
+    // A new file must not clobber: between the precondition and the rename a
+    // concurrent writer could install the path, so create-only persist keeps
+    // the window closed and reports it exactly like the precondition does.
+    let persisted = match previous {
+        Some(_) => temporary.persist(path),
+        None => match temporary.persist_noclobber(path) {
+            // Filesystems without a no-replace rename (exFAT/vfat, some FUSE
+            // or network mounts) only get the weaker re-checked-create window.
+            Err(noclobber) if noclobber_unsupported(&noclobber.error) => {
+                ensure_edit_precondition(path, None)?;
+                noclobber.file.persist(path)
+            }
+            result => result,
+        },
+    };
+    persisted.map_err(|error| {
+        if previous.is_none() && error.error.kind() == std::io::ErrorKind::AlreadyExists {
+            WinxError::ConcurrentFileModification { path: path.to_path_buf(), attempts: 1 }
+        } else {
+            WinxError::FileAccessError {
+                path: path.to_path_buf(),
+                message: format!("persisting atomic replacement: {}", error.error),
+            }
+        }
     })?;
+    // The rename is already committed; directory fsync only hardens crash
+    // durability, so a failure is logged, never turned into an edit error the
+    // model would retry.
+    #[cfg(unix)]
+    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        if let Err(error) = std::fs::File::open(parent).and_then(|dir| dir.sync_all()) {
+            tracing::warn!(
+                path = %path.display(),
+                %error,
+                "could not fsync the parent directory after persist"
+            );
+        }
+    }
     Ok(())
+}
+
+/// Whether a `persist_noclobber` failure means the filesystem cannot do a
+/// no-replace rename at all, as opposed to a real conflict (`AlreadyExists`)
+/// or an ordinary I/O error. `renameat2(RENAME_NOREPLACE)` may be unimplemented
+/// (`ENOSYS`), blocked by policy (`EPERM`), or rejected by the filesystem
+/// (`EINVAL`, `EOPNOTSUPP`/`ENOTSUP`); tempfile's hard-link fallback hits the
+/// same wall on those filesystems.
+fn noclobber_unsupported(error: &std::io::Error) -> bool {
+    if error.kind() == std::io::ErrorKind::Unsupported {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        matches!(
+            error.raw_os_error(),
+            Some(libc::EPERM | libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP)
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
 }
 
 fn prepare_atomic_write(path: &Path, content: &[u8]) -> std::io::Result<tempfile::NamedTempFile> {
@@ -611,6 +670,7 @@ mod tests {
                 let changed = fs::write(&path, "external revision\n");
                 assert!(changed.is_ok(), "failed to update test fixture: {changed:?}");
             },
+            || {},
         );
 
         assert!(matches!(
@@ -626,14 +686,62 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("target.txt");
 
-        let result =
-            write_no_follow_if_unchanged_with_hook(&path, b"agent creation\n", None, || {
+        let result = write_no_follow_if_unchanged_with_hook(
+            &path,
+            b"agent creation\n",
+            None,
+            || {
                 let created = fs::write(&path, "external creation\n");
                 assert!(created.is_ok(), "failed to create test fixture: {created:?}");
-            });
+            },
+            || {},
+        );
 
         assert!(matches!(result, Err(WinxError::ConcurrentFileModification { .. })));
         assert_eq!(fs::read_to_string(path)?, "external creation\n");
         Ok(())
+    }
+
+    #[test]
+    fn creation_after_the_precondition_is_never_clobbered() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("target.txt");
+
+        let result = write_no_follow_if_unchanged_with_hook(
+            &path,
+            b"agent creation\n",
+            None,
+            || {},
+            || {
+                let created = fs::write(&path, "other\n");
+                assert!(created.is_ok(), "failed to create test fixture: {created:?}");
+            },
+        );
+
+        assert!(matches!(result, Err(WinxError::ConcurrentFileModification { attempts: 1, .. })));
+        assert_eq!(fs::read_to_string(&path)?, "other\n");
+        let leftovers: Vec<_> = fs::read_dir(directory.path())?
+            .filter_map(std::result::Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(".winx-tmp-"))
+            .collect();
+        assert!(leftovers.is_empty(), "temporary file left behind: {leftovers:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn noclobber_unsupported_distinguishes_filesystem_limits_from_conflicts() {
+        assert!(!noclobber_unsupported(&std::io::Error::from(std::io::ErrorKind::AlreadyExists)));
+        assert!(noclobber_unsupported(&std::io::Error::from(std::io::ErrorKind::Unsupported)));
+        #[cfg(unix)]
+        {
+            use std::io::Error;
+            assert!(noclobber_unsupported(&Error::from_raw_os_error(libc::EPERM)));
+            assert!(noclobber_unsupported(&Error::from_raw_os_error(libc::EINVAL)));
+            assert!(noclobber_unsupported(&Error::from_raw_os_error(libc::ENOSYS)));
+            assert!(!noclobber_unsupported(&Error::from_raw_os_error(libc::EACCES)));
+        }
+        assert!(!noclobber_unsupported(&std::io::Error::from(
+            std::io::ErrorKind::PermissionDenied
+        )));
     }
 }
