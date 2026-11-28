@@ -408,6 +408,7 @@ pub(crate) mod windows {
     use windows_sys::Win32::System::LibraryLoader::{
         SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS,
     };
+    use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
     use windows_sys::Win32::System::Threading::{
         GetCurrentProcess, GetExitCodeProcess, OpenProcess, OpenProcessToken, TerminateProcess,
         CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, DETACHED_PROCESS,
@@ -503,6 +504,25 @@ pub(crate) mod windows {
                 "could not restrict the DLL search path"
             );
         }
+    }
+
+    /// Whether the process serving the pipe behind client handle `pipe` runs
+    /// under the same user SID as this process. Client-side counterpart to the
+    /// owner-only DACL: a squatted pipe name must be refused, not trusted.
+    pub(crate) fn named_pipe_server_is_same_user(pipe: HANDLE) -> io::Result<bool> {
+        let mut pid = 0u32;
+        // SAFETY: `pipe` is a valid pipe handle and `pid` a live out-pointer.
+        if unsafe { GetNamedPipeServerProcessId(pipe, &raw mut pid) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let process = open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+        let mut token: HANDLE = std::ptr::null_mut();
+        // SAFETY: `process` is a valid handle and `token` a live out-pointer.
+        if unsafe { OpenProcessToken(process.0, TOKEN_QUERY, &raw mut token) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let token = OwnedHandle(token);
+        Ok(token_user_sid(&token)? == token_user_sid(&current_process_token()?)?)
     }
 
     /// Owner-only security descriptor for the daemon named pipes.

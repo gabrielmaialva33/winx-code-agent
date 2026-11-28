@@ -120,12 +120,34 @@ mod unix_impl {
     }
 
     pub async fn connect(path: &Path) -> io::Result<DaemonStream> {
-        UnixStream::connect(path).await
+        let stream = UnixStream::connect(path).await?;
+        // The path is only a hint: whoever listens there must still be this
+        // user, or a squatter in a shared directory (e.g. /tmp) would be
+        // trusted with the daemon's control plane.
+        ensure_peer_uid(&stream, crate::os::unix::effective_uid())?;
+        Ok(stream)
+    }
+
+    /// Refuse a socket whose peer runs under another uid. Client-side mirror
+    /// of `peer_is_same_user`; both ends rely on the same `SO_PEERCRED` check.
+    pub fn ensure_peer_uid(stream: &DaemonStream, expected: u32) -> io::Result<()> {
+        if peer_uid_matches(stream, expected)? {
+            Ok(())
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "daemon socket peer is not the current user",
+            ))
+        }
     }
 
     /// Only the daemon's own uid may drive it; `SO_PEERCRED` is authoritative.
     pub fn peer_is_same_user(stream: &DaemonStream) -> io::Result<bool> {
-        Ok(stream.peer_cred()?.uid() == crate::os::unix::effective_uid())
+        peer_uid_matches(stream, crate::os::unix::effective_uid())
+    }
+
+    fn peer_uid_matches(stream: &DaemonStream, expected: u32) -> io::Result<bool> {
+        Ok(stream.peer_cred()?.uid() == expected)
     }
 }
 
@@ -283,7 +305,20 @@ mod windows_impl {
         let deadline = Instant::now() + PIPE_BUSY_RETRY_WINDOW;
         loop {
             match ClientOptions::new().open(&name) {
-                Ok(client) => return Ok(DaemonStream::Client(client)),
+                Ok(client) => {
+                    // A pipe owned by another local account must not be
+                    // trusted with the daemon's control plane, however it
+                    // acquired the derived name.
+                    use std::os::windows::io::AsRawHandle as _;
+                    if !crate::os::windows::named_pipe_server_is_same_user(client.as_raw_handle())?
+                    {
+                        return Err(io::Error::new(
+                            io::ErrorKind::PermissionDenied,
+                            "daemon socket peer is not the current user",
+                        ));
+                    }
+                    return Ok(DaemonStream::Client(client));
+                }
                 Err(error)
                     if error.raw_os_error() == Some(ERROR_PIPE_BUSY.cast_signed())
                         && Instant::now() < deadline =>
@@ -304,6 +339,7 @@ mod windows_impl {
 
     #[cfg(test)]
     mod tests {
+        #![allow(clippy::expect_used)]
         use super::pipe_name;
         use std::path::Path;
 
@@ -314,6 +350,15 @@ mod windows_impl {
             assert_eq!(lower, upper);
             assert!(lower.starts_with(r"\\.\pipe\winx-"));
             assert_ne!(lower, pipe_name(Path::new(r"C:\Users\X\winx\other.sock")));
+        }
+
+        #[tokio::test]
+        async fn client_connect_accepts_a_same_user_pipe_server() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let socket = dir.path().join("winxd.sock");
+            let listener = super::DaemonListener::bind(&socket).await.expect("bind");
+            super::connect(&socket).await.expect("same-user server is accepted");
+            drop(listener);
         }
     }
 }
@@ -350,6 +395,16 @@ mod unix_claim_tests {
         let listener = DaemonListener::bind(&socket).await.expect("replace stale socket");
         assert!(connect(&socket).await.is_ok());
         drop(listener);
+    }
+
+    #[tokio::test]
+    async fn ensure_peer_uid_accepts_only_the_current_uid() {
+        let (stream, _peer) = tokio::net::UnixStream::pair().expect("stream pair");
+        let uid = crate::os::unix::effective_uid();
+        super::unix_impl::ensure_peer_uid(&stream, uid).expect("same uid is accepted");
+        let error = super::unix_impl::ensure_peer_uid(&stream, uid.wrapping_add(1))
+            .expect_err("another uid must be refused");
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
     }
 
     #[test]
