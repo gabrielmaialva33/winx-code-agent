@@ -27,8 +27,8 @@ use crate::types::{
 const MAX_VERIFY_WAIT_SECONDS: f32 = 60.0;
 const READ_EDIT_GUIDANCE: &str =
     "Edit guidance: for an existing file above, prefer EditFiles mode=line_patch with its \
-     structuredContent.data.files[].revision and visibleRanges. Use BashCommand for commands, not \
-     ordinary source mutation.";
+     revision and visibleRanges from the read receipts above or structuredContent.data.files[].revision \
+     and visibleRanges. Use BashCommand for commands, not ordinary source mutation.";
 
 pub(super) struct ToolCallExecution {
     pub result: CallToolResult,
@@ -940,6 +940,21 @@ impl WinxService {
         match crate::tools::read_files::handle_tool_call_detailed(&slot, read_files).await {
             Ok(mut outcome) => {
                 if outcome.successful_files > 0 {
+                    outcome.text.push_str("\nRead receipts:");
+                    for file in &outcome.files {
+                        let _ = write!(
+                            outcome.text,
+                            "\n{}: revision={} visibleRanges=[",
+                            file.path, file.revision
+                        );
+                        for (index, range) in file.visible_ranges.iter().enumerate() {
+                            if index > 0 {
+                                outcome.text.push_str(", ");
+                            }
+                            let _ = write!(outcome.text, "{}-{}", range.start_line, range.end_line);
+                        }
+                        outcome.text.push(']');
+                    }
                     let _ = write!(outcome.text, "\n\n{READ_EDIT_GUIDANCE}");
                 }
                 self.persist_state(&slot).await;

@@ -1685,6 +1685,12 @@ async fn read_receipt_drives_revision_guarded_patch_over_http() -> anyhow::Resul
         .ok_or_else(|| anyhow::anyhow!("ReadFiles omitted revision receipt: {read}"))?
         .to_string();
     assert!(revision.starts_with("sha256:"), "{read}");
+    let text = read["result"]["content"][0]["text"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("ReadFiles omitted text content: {read}"))?;
+    let canonical = canonical_path_string(&target)?;
+    let expected_receipt = format!("{canonical}: revision={revision} visibleRanges=[2-2]");
+    assert!(text.lines().any(|line| line == expected_receipt), "{read}");
 
     let patch_call = |id: &str, replacement: &str| {
         serde_json::json!({
