@@ -4,6 +4,8 @@ default-run = "winx-code-agent"
 version = "0.2.360"
 edition = "2021"
 rust-version = "1.90"
+# MSRV-aware resolution: `cargo update` keeps dependencies that build on 1.90.
+resolver = "3"
 description = "MCP runtime that connects remote AI agents to your development environment: persistent shells, efficient context, guarded edits"
 authors = ["Gabriel Maia <gabrielmaialva33@gmail.com>"]
 license = "MIT"
@@ -13,7 +15,7 @@ categories = ["command-line-utilities", "development-tools"]
 
 [dependencies]
 # MCP SDK - Official Rust SDK for Model Context Protocol
-rmcp = { version = "3.11.0", features = [
+rmcp = { version = "3.17.0", features = [
     "transport-io",
     "transport-streamable-http-server",
     "server",
@@ -32,7 +34,7 @@ tower = { version = "0.5", features = ["limit"] }
 schemars = "1.2"
 
 # Async runtime - Tokio is the standard
-tokio = { version = "1.54", features = ["full"] }
+tokio = { version = "1.55", features = ["full"] }
 
 # Serialization - Serde ecosystem
 serde = { version = "1.0", features = ["derive"] }
@@ -50,7 +52,7 @@ time = { version = "0.3.55", default-features = false, features = ["parsing", "s
 
 # File and system operations
 home = "0.5"
-sha2 = "0.11.1"
+sha2 = "0.11.3"
 base64 = "0.23"
 glob = "0.3"
 regex = "1.13"
@@ -122,7 +124,7 @@ libc = "0.2"
 # behind the same src/os.rs boundary; the named-pipe transport itself uses
 # tokio's safe API.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
