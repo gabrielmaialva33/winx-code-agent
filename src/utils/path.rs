@@ -404,7 +404,7 @@ mod tests {
 
         /// The containment invariant the whole file-safety story rests on: no
         /// relative path string — however many `..`/`.`/odd segments — can make
-        /// resolve_in_workspace return Ok pointing OUTSIDE the workspace. Either it
+        /// `resolve_in_workspace` return Ok pointing OUTSIDE the workspace. Either it
         /// errors, or the result is contained. (Uses the real /tmp as a stand-in
         /// workspace so each case is read-only and cheap.)
         #[test]
@@ -425,7 +425,7 @@ mod tests {
         }
 
         /// Same invariant at the lower layer, for ANY input string (incl. absolute
-        /// paths, traversal, junk): validate_path_in_workspace must never accept a
+        /// paths, traversal, junk): `validate_path_in_workspace` must never accept a
         /// path that escapes, and must never panic.
         #[test]
         fn validate_ok_implies_contained_any_input(s in ".*") {

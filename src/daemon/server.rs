@@ -1067,11 +1067,9 @@ async fn execute_action(
         if needs_shell && state.cwd.exists() {
             state.init_pty_shell().await?;
         }
-        if foreground_command && !params.options.is_launch_cancelled() {
-            guardian_foreground_shell_needs_reset(state, &params.options).await?
-        } else {
-            false
-        }
+        foreground_command
+            && !params.options.is_launch_cancelled()
+            && guardian_foreground_shell_needs_reset(state, &params.options).await?
     };
     if preflight_reset {
         let mut guard = session.state.lock().await;

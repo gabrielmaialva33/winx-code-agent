@@ -569,20 +569,14 @@ fn write_no_follow_if_unchanged_with_hook(
 /// (`EINVAL`, `EOPNOTSUPP`/`ENOTSUP`); tempfile's hard-link fallback hits the
 /// same wall on those filesystems.
 fn noclobber_unsupported(error: &std::io::Error) -> bool {
-    if error.kind() == std::io::ErrorKind::Unsupported {
-        return true;
-    }
     #[cfg(unix)]
-    {
-        matches!(
-            error.raw_os_error(),
-            Some(libc::EPERM | libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP)
-        )
-    }
+    let os_unsupported = matches!(
+        error.raw_os_error(),
+        Some(libc::EPERM | libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP)
+    );
     #[cfg(not(unix))]
-    {
-        false
-    }
+    let os_unsupported = false;
+    error.kind() == std::io::ErrorKind::Unsupported || os_unsupported
 }
 
 fn prepare_atomic_write(path: &Path, content: &[u8]) -> std::io::Result<tempfile::NamedTempFile> {
