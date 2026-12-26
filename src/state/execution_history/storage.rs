@@ -11,7 +11,10 @@ use super::{
     HistoryLimits, HistoryResult,
 };
 
-const LOCK_WAIT_LIMIT: Duration = Duration::from_millis(250);
+// Giving up drops that history update, but every wait holds a blocking thread
+// that must still end soon after its request deadline. 250 ms lost records when
+// eight writers queued behind fsync on a slow CI disk; stay under a second.
+const LOCK_WAIT_LIMIT: Duration = Duration::from_millis(800);
 const LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(5);
 
 const MAX_INDEX_BYTES: u64 = 2 * 1024 * 1024;

@@ -309,7 +309,7 @@ mod tests {
         assert!(started.elapsed() < Duration::from_millis(200));
         // The request deadline drops the join future. The underlying lock retry
         // must also end while the lock is still held, rather than leaking a worker.
-        let stopped = tokio::time::timeout(Duration::from_secs(1), async {
+        let stopped = tokio::time::timeout(Duration::from_secs(2), async {
             while !finished.load(Ordering::SeqCst) {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }

@@ -394,12 +394,12 @@ fn history_lock_contention_has_a_finite_deadline() -> anyhow::Result<()> {
         let _ = sender.send((result, started.elapsed()));
     });
     // Always release and join, including on the pre-fix failure, so RED cannot hang.
-    let completion = receiver.recv_timeout(std::time::Duration::from_secs(2));
+    let completion = receiver.recv_timeout(std::time::Duration::from_secs(5));
     drop(lock);
     worker.join().map_err(|_| anyhow::anyhow!("catalog worker did not finish"))?;
     let (result, elapsed) = completion.context("catalog must stop waiting for the lock")?;
     assert!(result.is_err(), "a held lock cannot produce a fresh catalog snapshot");
-    assert!(elapsed < std::time::Duration::from_secs(1), "lock wait took {elapsed:?}");
+    assert!(elapsed < std::time::Duration::from_secs(2), "lock wait took {elapsed:?}");
     Ok(())
 }
 
