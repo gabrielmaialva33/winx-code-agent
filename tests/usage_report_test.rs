@@ -96,6 +96,37 @@ fn exact_build_preserves_http_pair_and_overhead() -> TestResult {
 }
 
 #[test]
+fn calls_are_attributed_to_clients_and_the_largest_response_is_kept() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let base = temp.path().join("usage.jsonl");
+    let call = |client: &str, version: &str, profile: &str, bytes: u64| {
+        json!({"event":"tool_call", "tool":"EditFiles", "usage_schema":1,
+            "client_name":client, "client_version":version, "client_profile":profile,
+            "response_bytes":bytes})
+    };
+    write_events(
+        &base,
+        &[
+            call("rmcp", "3.11.0", "other", 1_000),
+            call("rmcp", "3.11.0", "other", 130_000),
+            call("openai-mcp", "1.0.0", "chatgpt", 500),
+            json!({"event":"tool_call", "tool":"ReadFiles", "usage_schema":1}),
+        ],
+    )?;
+
+    let report = usage_report(Some(&base), 100, 0, None)?;
+    assert_eq!(report.tools["EditFiles"].max_response_bytes, 130_000);
+    assert_eq!(report.tools["EditFiles"].response_bytes, 131_500);
+    assert_eq!(report.clients.len(), 3);
+    assert_eq!(report.clients["rmcp 3.11.0"].calls, 2);
+    assert_eq!(report.clients["rmcp 3.11.0"].response_bytes, 131_000);
+    assert_eq!(report.clients["rmcp 3.11.0"].profile, "other");
+    assert_eq!(report.clients["openai-mcp 1.0.0"].profile, "chatgpt");
+    assert_eq!(report.clients["unknown"].calls, 1);
+    Ok(())
+}
+
+#[test]
 fn package_version_includes_both_revisions_and_excludes_unrelated_http() -> TestResult {
     let temp = tempfile::tempdir()?;
     let base = temp.path().join("usage.jsonl");

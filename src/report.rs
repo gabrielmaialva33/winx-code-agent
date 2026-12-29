@@ -45,6 +45,8 @@ pub struct UsageReport {
     pub command_kinds: BTreeMap<String, u64>,
     pub build_identities: BTreeMap<String, u64>,
     pub workspace_coherence: BTreeMap<String, u64>,
+    /// Keyed by self-reported `name version`; `unknown` when neither was logged.
+    pub clients: BTreeMap<String, ClientUsage>,
     pub tools: BTreeMap<String, ToolUsage>,
     pub latency: LatencySummary,
     pub http_overhead: LatencySummary,
@@ -64,7 +66,19 @@ pub struct ToolUsage {
     pub calls: u64,
     pub error_results: u64,
     pub response_bytes: u64,
+    /// Largest single response; totals hide one oversized result.
+    pub max_response_bytes: u64,
     pub latency: LatencySummary,
+}
+
+/// Calls attributed to one self-reported MCP client.
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientUsage {
+    /// Tuning profile Winx selected for the client's most recent call.
+    pub profile: String,
+    pub calls: u64,
+    pub response_bytes: u64,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -147,6 +161,7 @@ struct ToolAccumulator {
     calls: u64,
     error_results: u64,
     response_bytes: u64,
+    max_response_bytes: u64,
     durations: Vec<u64>,
 }
 
@@ -185,6 +200,7 @@ struct ReportAccumulator {
     build_identities: BTreeMap<String, u64>,
     workspace_coherence: BTreeMap<String, u64>,
     http_statuses: BTreeMap<String, u64>,
+    clients: BTreeMap<String, ClientUsage>,
     tools: BTreeMap<String, ToolAccumulator>,
     initialize: InitializeUsage,
     recovery: RecoveryUsage,
@@ -232,7 +248,9 @@ impl ReportAccumulator {
             .error_results
             .saturating_add(u64::from(!string(fields, "error_code").is_empty()));
         accumulator.response_bytes = accumulator.response_bytes.saturating_add(bytes);
+        accumulator.max_response_bytes = accumulator.max_response_bytes.max(bytes);
         accumulator.durations.push(duration);
+        self.record_client(fields, bytes);
 
         let request_id = string(fields, "request_id");
         if !request_id.is_empty() {
@@ -258,6 +276,19 @@ impl ReportAccumulator {
         self.workflows.record(fields);
         self.observation_metrics.record(fields);
         audit_tool_event(fields, &mut self.trace_audit);
+    }
+
+    fn record_client(&mut self, fields: &serde_json::Map<String, Value>, bytes: u64) {
+        let label =
+            format!("{} {}", string(fields, "client_name"), string(fields, "client_version"));
+        let label = match label.trim() {
+            "" | "unknown unknown" => "unknown",
+            label => label,
+        };
+        let client = self.clients.entry(label.to_string()).or_default();
+        client.calls = client.calls.saturating_add(1);
+        client.response_bytes = client.response_bytes.saturating_add(bytes);
+        client.profile = string(fields, "client_profile").to_string();
     }
 
     fn record_execution(&mut self, fields: &serde_json::Map<String, Value>) {
@@ -371,6 +402,7 @@ impl ReportAccumulator {
                         calls: accumulator.calls,
                         error_results: accumulator.error_results,
                         response_bytes: accumulator.response_bytes,
+                        max_response_bytes: accumulator.max_response_bytes,
                         latency: latency(accumulator.durations),
                     },
                 )
@@ -401,6 +433,7 @@ impl ReportAccumulator {
             command_kinds: self.command_kinds,
             build_identities: self.build_identities,
             workspace_coherence: self.workspace_coherence,
+            clients: self.clients,
             tools,
             latency: latency(self.all_durations),
             http_overhead: latency(overhead),
