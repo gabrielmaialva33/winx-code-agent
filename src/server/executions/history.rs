@@ -30,7 +30,7 @@ impl Default for WorkflowHistory {
         #[cfg(test)]
         let root = temporary.as_ref().map(|directory| directory.path().to_path_buf());
         #[cfg(not(test))]
-        let root = home::home_dir().map(|home| home.join(".local/share/winx/executions"));
+        let root = crate::utils::data_dir::executions();
         Self {
             catalog: root.map(|root| ExecutionCatalog::new(root, HistoryLimits::default())),
             observing: Mutex::new(HashSet::new()),

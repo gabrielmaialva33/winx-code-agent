@@ -70,6 +70,10 @@ pub struct FileWhitelistDataSnapshot {
 }
 
 pub fn get_state_dir() -> Result<PathBuf> {
+    if let Some(directory) = crate::utils::data_dir::overridden("bash_state") {
+        fs::create_dir_all(&directory)?;
+        return Ok(directory);
+    }
     let home = home::home_dir().unwrap_or_else(|| {
         warn!(
             "$HOME is not set; persisting bash session state under /tmp \

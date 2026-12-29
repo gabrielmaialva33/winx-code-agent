@@ -5,7 +5,8 @@
 .DS_Store
 *.pdb
 **/__pycache__/
-.cargo/
+.cargo/*
+!.cargo/config.toml
 /debug/
 /release/
 **/.claude/settings.local.json

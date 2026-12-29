@@ -1,0 +1,5 @@
+# Applies only to processes cargo starts (`cargo test`, `run`, `bench`), never to
+# an installed Winx. Without it every test run leaves thousands of files in the
+# developer's real `~/.local/share`. An exported WINX_DATA_DIR still wins.
+[env]
+WINX_DATA_DIR = { value = "target/winx-data", relative = true }

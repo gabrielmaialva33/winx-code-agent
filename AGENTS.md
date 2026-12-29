@@ -18,6 +18,8 @@ commit, since new clippy lints land with each stable release.
 - `cargo fmt --all -- --check` verifies formatting; run `cargo fmt --all` to apply it.
 - `cargo clippy --all-targets --all-features --locked -- -D warnings` runs the enforced lint suite.
 - `cargo test --all-features --locked` runs the full normal test suite.
+  `.cargo/config.toml` points `WINX_DATA_DIR` at `target/winx-data` for every process cargo starts, so tests and
+  development servers never touch real session data; a test binary run directly needs the variable exported.
 - `cargo test --features loom --lib loom_` runs the opt-in concurrency model checks.
 - `cargo +1.90.0 check --all-features --locked` verifies the declared MSRV.
 - `cargo package --locked` verifies the crates.io package.

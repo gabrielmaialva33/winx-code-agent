@@ -169,6 +169,13 @@ fn collect_relevant_files(
 }
 
 fn resolve_memory_dir() -> Result<PathBuf> {
+    if let Some(directory) = crate::utils::data_dir::overridden("memory") {
+        fs::create_dir_all(&directory).map_err(|e| WinxError::FileAccessError {
+            path: directory.clone(),
+            message: format!("Failed to create memory directory: {e}"),
+        })?;
+        return Ok(directory);
+    }
     let app_dir = match get_app_dir_xdg() {
         Ok(dir) => dir,
         Err(e) => {

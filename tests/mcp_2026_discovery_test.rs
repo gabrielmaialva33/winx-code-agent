@@ -956,6 +956,67 @@ async fn bash_temp_contract_is_env_backed_and_blocks_legacy_destinations() -> an
     Ok(())
 }
 
+/// `WINX_DATA_DIR` must cover every store: one that keeps its default silently
+/// writes into the real home of whoever runs the tests.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn data_dir_override_keeps_every_store_out_of_the_home_directory() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let data = tempfile::tempdir()?;
+    let workspace = tempfile::tempdir()?;
+    std::fs::write(workspace.path().join("notes.txt"), "tracked\n")?;
+    let (address, _server) = spawn_server_on_free_port(|address| {
+        let child = winx_server_command()
+            .args(["serve", "--http", "--bind", &address.to_string(), "--token", TEST_TOKEN])
+            .env("WINX_EMBEDDED", "1")
+            .env("HOME", home.path())
+            .env_remove("XDG_DATA_HOME")
+            .env("WINX_DATA_DIR", data.path())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        Ok(ServerProcess(child))
+    })
+    .await?;
+    let initialized =
+        initialize_modern_as(address, TEST_TOKEN, workspace.path(), "data-dir", "data-dir-client")
+            .await?;
+    let thread_id = initialized_thread_id(&initialized)?;
+    let root = canonical_path_string(workspace.path())?;
+    bash_as(address, TEST_TOKEN, &thread_id, "data-dir-bash", "echo recorded").await?;
+    for (id, tool, arguments) in [
+        (
+            "data-dir-read",
+            "ReadFiles",
+            serde_json::json!({"thread_id": thread_id, "workspace_root": root,
+                "file_paths": [format!("{root}/notes.txt")]}),
+        ),
+        (
+            "data-dir-save",
+            "ContextSave",
+            serde_json::json!({"thread_id": thread_id, "workspace_root": root, "id": "data-dir",
+                "project_root_path": root, "description": "data dir probe",
+                "relevant_file_globs": ["notes.txt"]}),
+        ),
+    ] {
+        let body = serde_json::json!({
+            "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {"_meta": modern_request_meta("data-dir-client", false),
+                "name": tool, "arguments": arguments}
+        });
+        let response = post_json(address, "2026-07-28", "tools/call", &body.to_string()).await?;
+        assert_eq!(response_json(&response)?["result"]["isError"], false, "{response}");
+    }
+
+    for store in ["bash_state", "executions", "memory", "workspace_stats"] {
+        let entries = std::fs::read_dir(data.path().join(store)).map_or(0, Iterator::count);
+        assert!(entries > 0, "{store} is not stored under WINX_DATA_DIR");
+    }
+    assert!(!home.path().join(".local/share").exists(), "Winx data leaked into the home");
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn bash_dynamic_temp_overflow_is_reported_and_requires_explicit_cleanup() -> anyhow::Result<()>
 {

@@ -162,7 +162,9 @@ fn stats_path(root: &Path) -> PathBuf {
     // Stored outside the repo (XDG data dir), keyed by a hash of the absolute
     // workspace path — survives wiping the repo and never pollutes it. Mirrors
     // wcgw's `~/.local/share/wcgw/workspace_stats/<name>_<hash>.json`.
-    data_base().join("winx").join("workspace_stats").join(format!("{}.json", stats_key(root)))
+    crate::utils::data_dir::overridden("workspace_stats")
+        .unwrap_or_else(|| data_base().join("winx").join("workspace_stats"))
+        .join(format!("{}.json", stats_key(root)))
 }
 
 /// XDG data base dir (`$XDG_DATA_HOME` or `~/.local/share`).

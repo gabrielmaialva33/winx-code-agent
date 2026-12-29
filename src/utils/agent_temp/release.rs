@@ -395,13 +395,11 @@ pub fn release(request: &TemporaryReleaseRequest) -> Result<TemporaryReleaseResu
 #[cfg(target_os = "linux")]
 fn protect_backing_roots(request: &TemporaryReleaseRequest) -> Result<()> {
     let managed = super::session_info(&request.workspace_root, &request.thread_id).directory;
-    let home = home::home_dir().ok_or_else(|| {
+    let history = crate::utils::data_dir::executions().ok_or_else(|| {
         failure(&managed, "unresolved_reference: private history root is unavailable")
     })?;
     let mut remaining = super::MAX_SCAN_ENTRIES;
-    for backing in
-        [request.workspace_root.join(".winx/scratch"), home.join(".local/share/winx/executions")]
-    {
+    for backing in [request.workspace_root.join(".winx/scratch"), history] {
         let directory = match crate::os::temporary::directory(&backing) {
             Ok(directory) => directory,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,

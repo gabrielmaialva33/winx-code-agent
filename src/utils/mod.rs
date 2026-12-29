@@ -5,6 +5,7 @@
 
 pub mod agent_temp;
 pub mod bash_parser;
+pub mod data_dir;
 pub mod display_tree;
 pub mod encoder;
 pub mod executable;
