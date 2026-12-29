@@ -34,8 +34,11 @@ pub(super) enum ToolResultStatus {
 pub(super) struct ToolNextAction {
     pub tool: String,
     pub instruction: String,
+    // `default` keeps the advertised field optional: it is omitted whenever the
+    // arguments cannot be inferred, and validating clients reject a result that
+    // misses a required field.
     #[schemars(schema_with = "open_object_schema")]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arguments: Option<Value>,
 }
 
@@ -82,7 +85,7 @@ pub(super) struct ToolResultEnvelope {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub required_reads: Vec<RequiredRead>,
     #[schemars(schema_with = "open_object_schema")]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data: Option<Value>,
 }
 

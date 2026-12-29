@@ -1339,6 +1339,42 @@ mod schema_tests {
         assert!(serialized.len() <= 128 * 1024, "tool catalog uses {} bytes", serialized.len());
     }
 
+    /// Validating clients discard a result that misses a required field, so every
+    /// field Winx may omit has to be optional in the advertised schema.
+    #[test]
+    fn output_schema_accepts_a_next_action_without_arguments() {
+        let error = crate::errors::WinxError::TemporaryArtifactPolicy {
+            path: PathBuf::from("/tmp/winx/missing.rs"),
+            temporary_artifact_dir: PathBuf::from("/tmp/winx"),
+            message: "missing helper".to_string(),
+        };
+        let result =
+            super::outcomes::tool_failure("CodeMap", &error, None).expect("structured failure");
+        let structured = result.structured_content.expect("structured content");
+        let action = structured["nextAction"].as_object().expect("nextAction");
+        assert!(!action.contains_key("arguments"), "{action:?}");
+
+        for tool in winx_tools() {
+            let output = tool.output_schema.as_ref().expect("tool outputSchema");
+            let missing = |schema: &serde_json::Value, object: &serde_json::Value| {
+                let required = schema["required"].as_array().cloned().unwrap_or_default();
+                required
+                    .into_iter()
+                    .filter(|field| object.get(field.as_str().unwrap_or_default()).is_none())
+                    .collect::<Vec<_>>()
+            };
+            let envelope = serde_json::Value::Object(output.as_ref().clone());
+            assert!(missing(&envelope, &structured).is_empty(), "{}", tool.name);
+            assert!(!envelope["required"].to_string().contains("\"data\""), "{}", tool.name);
+            let next_action = &envelope["$defs"]["ToolNextAction"];
+            assert!(
+                missing(next_action, &structured["nextAction"]).is_empty(),
+                "{} requires a field Winx omits: {next_action}",
+                tool.name
+            );
+        }
+    }
+
     #[test]
     fn handshake_instructions_lead_with_recovery_contract() {
         let info = ServerHandler::get_info(&super::WinxService::new());
