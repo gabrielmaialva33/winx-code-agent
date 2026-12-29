@@ -306,10 +306,10 @@ capability so cached conversations survive catalog refreshes without gaining aut
 
 | Profile     | Advertised tools                                                                                      |
 |-------------|-------------------------------------------------------------------------------------------------------|
-| `full`      | Seven tools: the compact coding catalog plus `ContextSave` and `ReadImage` (default)                  |
-| `coding`    | `Initialize`, `BashCommand`, `ReadFiles`, `CodeMap`, and `EditFiles`                                 |
-| `read-only` | `Initialize`, `ReadFiles`, `ReadImage`, and `CodeMap`                                                 |
-| `terminal`  | `Initialize` and `BashCommand`                                                                        |
+| `full`      | Nine tools: the compact coding catalog plus `ContextSave` and `ReadImage` (default)                   |
+| `coding`    | `Initialize`, `BashCommand`, `ReadFiles`, `CodeMap`, `EditFiles`, `Execution`, and `Agent`            |
+| `read-only` | `Initialize`, `ReadFiles`, `ReadImage`, `CodeMap`, and `Execution`                                    |
+| `terminal`  | `Initialize`, `BashCommand`, `Execution`, and `Agent`                                                 |
 
 For a single-token server, select a profile on the command line:
 

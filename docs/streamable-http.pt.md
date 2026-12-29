@@ -267,10 +267,10 @@ equivalente já concedida, preservando conversas em cache sem ampliar permissõe
 
 | Perfil | Ferramentas anunciadas |
 | :--- | :--- |
-| `full` | Sete ferramentas: catálogo compacto de código mais `ContextSave` e `ReadImage` (padrão) |
-| `coding` | `Initialize`, `BashCommand`, `ReadFiles`, `CodeMap` e `EditFiles` |
-| `read-only` | `Initialize`, `ReadFiles`, `ReadImage` e `CodeMap` |
-| `terminal` | `Initialize` e `BashCommand` |
+| `full` | Nove ferramentas: catálogo compacto de código mais `ContextSave` e `ReadImage` (padrão) |
+| `coding` | `Initialize`, `BashCommand`, `ReadFiles`, `CodeMap`, `EditFiles`, `Execution` e `Agent` |
+| `read-only` | `Initialize`, `ReadFiles`, `ReadImage`, `CodeMap` e `Execution` |
+| `terminal` | `Initialize`, `BashCommand`, `Execution` e `Agent` |
 
 Para um servidor de principal único, selecione o perfil na linha de comando:
 

@@ -234,10 +234,10 @@ winx-code-agent serve --http \
 
 | 配置 | 公开的工具 |
 | :--- | :--- |
-| `full` | 七个工具：精简代码目录加 `ContextSave` 与 `ReadImage`（默认值） |
-| `coding` | `Initialize`、`BashCommand`、`ReadFiles`、`CodeMap` 与 `EditFiles` |
-| `read-only` | `Initialize`、`ReadFiles`、`ReadImage` 和 `CodeMap` |
-| `terminal` | `Initialize` 和 `BashCommand` |
+| `full` | 九个工具：精简代码目录加 `ContextSave` 与 `ReadImage`（默认值） |
+| `coding` | `Initialize`、`BashCommand`、`ReadFiles`、`CodeMap`、`EditFiles`、`Execution` 与 `Agent` |
+| `read-only` | `Initialize`、`ReadFiles`、`ReadImage`、`CodeMap` 和 `Execution` |
+| `terminal` | `Initialize`、`BashCommand`、`Execution` 和 `Agent` |
 
 单主体服务可通过命令行选择配置：
 
