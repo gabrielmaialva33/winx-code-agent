@@ -85,7 +85,7 @@ fn bash_command_result() -> CallToolResult {
 
 #[test]
 fn only_chatgpt_drops_the_text_copy_by_default() {
-    use ClientProfile::{ChatGpt, Claude, Codex, Other};
+    use ClientProfile::{ChatGpt, Claude, Codex, Devin, Other};
     let resolve = ResultTextDelivery::resolve;
     assert_eq!(resolve(ChatGpt, None), ResultTextDelivery::StructuredOnly);
     assert_eq!(resolve(ChatGpt, Some("auto")), ResultTextDelivery::StructuredOnly);
@@ -93,7 +93,8 @@ fn only_chatgpt_drops_the_text_copy_by_default() {
     assert_eq!(resolve(ChatGpt, Some("full")), ResultTextDelivery::Mirrored);
     // An unrecognized value never strips content.
     assert_eq!(resolve(ChatGpt, Some("structured")), ResultTextDelivery::Mirrored);
-    for profile in [Codex, Claude, Other] {
+    // Devin's model sees only the text blocks: a pointer would leave it blind.
+    for profile in [Codex, Claude, Devin, Other] {
         assert_eq!(resolve(profile, None), ResultTextDelivery::Mirrored);
         assert_eq!(resolve(profile, Some("auto")), ResultTextDelivery::Mirrored);
     }

@@ -82,7 +82,7 @@ impl WaitBudget {
             ClientProfile::ChatGpt => Some(CHATGPT),
             ClientProfile::Codex => Some(CODEX),
             ClientProfile::Claude => Some(CLAUDE),
-            ClientProfile::Other => None,
+            ClientProfile::Devin | ClientProfile::Other => None,
         }
     }
 

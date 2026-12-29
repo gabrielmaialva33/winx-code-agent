@@ -371,8 +371,9 @@ For a client whose `clientInfo.name` identifies ChatGPT (`openai-mcp` or `chatgp
 not Codex), Winx uses a client-specific optimization and replaces exactly mirrored text blocks with one pointer line, such as
 `Result is in structuredContent.output (status: completed).`. This is not a platform-wide visibility guarantee. `structuredContent` stays complete and redacted; image blocks stay in place; `isError` is
 unchanged, and an error pointer also repeats the envelope `message` (capped at 512 bytes) so the failure stays readable
-inside the result. A result whose text is not mirrored exactly in `structuredContent` keeps its text. Codex, Claude and
-every other client retain the text mirror. This is not the same as serializing the complete JSON envelope into text,
+inside the result. A result whose text is not mirrored exactly in `structuredContent` keeps its text. Codex, Claude,
+Devin (whose model reads only the text blocks) and every other client retain the text mirror. Devin sends the generic
+client name `rmcp`, so Winx recognizes it by its `User-Agent`. This is not the same as serializing the complete JSON envelope into text,
 which MCP recommends for backwards compatibility. The profile-specific choice is a documented interoperability trade-off.
 Detection selects wire shape only, never authority. `WINX_RESULT_TEXT_MIRROR=full` restores text mirroring for every client;
 unset or `auto` selects the optimization, and an unrecognized value also keeps the full text mirror.
