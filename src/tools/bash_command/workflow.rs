@@ -11,7 +11,7 @@ use crate::runtime::workflow::{
 use crate::runtime::{BashCommandRuntimeResult, ShellActionOptions};
 use crate::state::bash_state::BashState;
 use crate::state::pty::PtyShell;
-use crate::state::turn::{recognizer_for, TurnInput, TurnState};
+use crate::state::turn::{explain_turn, recognizer_for, TurnInput, TurnState};
 use crate::types::Modes;
 
 const MAX_PROMPT_BYTES: usize = 16 * 1024;
@@ -40,11 +40,11 @@ fn observe(shell: &mut PtyShell, hint: &str, include_output: bool) -> WorkflowOb
     let screen = shell.live_snapshot(0);
     let title = shell.live_osc_title();
     let progress = shell.live_osc_progress();
-    let explanation = recognizer_for(hint).explain_input(&TurnInput {
-        screen: &screen,
-        osc_title: &title,
-        osc_progress: &progress,
-    });
+    let explanation = explain_turn(
+        recognizer_for(hint).as_ref(),
+        &TurnInput { screen: &screen, osc_title: &title, osc_progress: &progress },
+        shell.live_program_status(),
+    );
     WorkflowObservation {
         output: if include_output { shell.output_snapshot() } else { String::new() },
         output_included: include_output,
@@ -324,11 +324,15 @@ pub(super) fn inspect_tombstone(
         }
         _ => unreachable!("only native observations use retained workflow evidence"),
     };
-    let explanation = recognizer_for(hint).explain_input(&TurnInput {
-        screen: &retained.screen,
-        osc_title: &retained.osc_title,
-        osc_progress: &retained.osc_progress,
-    });
+    let explanation = explain_turn(
+        recognizer_for(hint).as_ref(),
+        &TurnInput {
+            screen: &retained.screen,
+            osc_title: &retained.osc_title,
+            osc_progress: &retained.osc_progress,
+        },
+        retained.program_status,
+    );
     let observation = WorkflowObservation {
         output: if include_output { tombstone.final_output.to_string() } else { String::new() },
         output_included: include_output,

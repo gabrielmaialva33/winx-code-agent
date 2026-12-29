@@ -322,6 +322,40 @@ pub(crate) mod unix {
         signal_raw(-group, signal)
     }
 
+    /// Duplicate a descriptor owned elsewhere, so its lifetime is independent.
+    pub(crate) fn duplicate_descriptor(fd: std::os::fd::RawFd) -> io::Result<std::fs::File> {
+        use std::os::fd::FromRawFd as _;
+        // SAFETY: F_DUPFD_CLOEXEC takes integers only and fails on an invalid fd.
+        let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
+        if copy == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the kernel just returned this descriptor and nothing else owns it.
+        Ok(unsafe { std::fs::File::from_raw_fd(copy) })
+    }
+
+    /// Process group in the foreground of the terminal behind a PTY master.
+    pub(crate) fn foreground_process_group(tty: &std::fs::File) -> Option<i32> {
+        use std::os::fd::AsRawFd as _;
+        // SAFETY: the descriptor belongs to a live `File` borrowed for the call.
+        let group = unsafe { libc::tcgetpgrp(tty.as_raw_fd()) };
+        (group > 1).then_some(group)
+    }
+
+    /// Whether input reaches the foreground program byte by byte, without line
+    /// editing or echo.
+    pub(crate) fn is_raw_terminal(tty: &std::fs::File) -> bool {
+        use std::os::fd::AsRawFd as _;
+        let mut attributes = std::mem::MaybeUninit::<libc::termios>::uninit();
+        // SAFETY: the descriptor is live and `attributes` is writable for the call.
+        if unsafe { libc::tcgetattr(tty.as_raw_fd(), attributes.as_mut_ptr()) } != 0 {
+            return false;
+        }
+        // SAFETY: tcgetattr returned success, so it initialized the structure.
+        let attributes = unsafe { attributes.assume_init() };
+        attributes.c_lflag & (libc::ICANON | libc::ECHO) == 0
+    }
+
     /// Configure a child command to become its own session immediately after
     /// fork and before exec.
     pub(crate) fn configure_detached(command: &mut std::process::Command) {

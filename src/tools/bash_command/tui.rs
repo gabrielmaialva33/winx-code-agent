@@ -189,7 +189,7 @@ pub(super) async fn execute_wait_for_turn(
     wait_through_busy: bool,
     compact_output: bool,
 ) -> Result<BashCommandRuntimeResult> {
-    use crate::state::turn::{recognizer_for, TurnState};
+    use crate::state::turn::{detect_turn, recognizer_for, TurnState};
 
     let shell = background_shell.unwrap_or_else(|| main_shell(bash_state));
     let recognizer = recognizer_for(recognizer_hint.unwrap_or("auto"));
@@ -213,6 +213,7 @@ pub(super) async fn execute_wait_for_turn(
             snapshot,
             osc_title,
             osc_progress,
+            program_status,
             in_alt,
             alive,
             running,
@@ -229,6 +230,7 @@ pub(super) async fn execute_wait_for_turn(
                         shell.live_snapshot(0),
                         shell.live_osc_title(),
                         shell.live_osc_progress(),
+                        shell.live_program_status(),
                         shell.live_in_alt_screen(),
                         shell.is_alive(),
                         running,
@@ -241,6 +243,7 @@ pub(super) async fn execute_wait_for_turn(
                     Vec::new(),
                     String::new(),
                     String::new(),
+                    None,
                     false,
                     false,
                     false,
@@ -260,11 +263,15 @@ pub(super) async fn execute_wait_for_turn(
             stable_since = Instant::now();
         }
 
-        let state = recognizer.detect_input(&crate::state::turn::TurnInput {
-            screen: &snapshot,
-            osc_title: &osc_title,
-            osc_progress: &osc_progress,
-        });
+        let state = detect_turn(
+            recognizer.as_ref(),
+            &crate::state::turn::TurnInput {
+                screen: &snapshot,
+                osc_title: &osc_title,
+                osc_progress: &osc_progress,
+            },
+            program_status,
+        );
         if state == TurnState::Busy {
             seen_busy = true;
             if busy_since.is_none() {
@@ -300,7 +307,7 @@ pub(super) async fn execute_wait_for_turn(
                 "--- turn: {} ({}, recognizer={}, waited {:.1}s){} ---",
                 state.as_str(),
                 reason,
-                recognizer.name(),
+                if program_status.is_some() { "program" } else { recognizer.name() },
                 start.elapsed().as_secs_f64(),
                 alt
             );

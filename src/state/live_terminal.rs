@@ -14,6 +14,7 @@
 //! which is the right model there: it must keep every line of output, not clip
 //! to a viewport.
 
+use crate::state::program_status::{self, ProgramStatusTracker};
 use std::num::NonZeroU16;
 use vt100::Parser;
 
@@ -59,15 +60,19 @@ struct OscSignals {
     /// progress arrives as `4;<state>;<percent>` (manifest rules anchor on
     /// `^4;...`), other OSC 9 notifications keep their raw text.
     progress: String,
+    /// `OSC 7501` status the program declares about itself.
+    program_status: ProgramStatusTracker,
 }
 
 impl vte::Perform for OscSignals {
-    fn osc_dispatch(&mut self, params: &[&[u8]], _bell_terminated: bool) {
+    fn osc_dispatch(&mut self, params: &[&[u8]], bell_terminated: bool) {
         let Some(&code) = params.first() else { return };
         if code == b"0" || code == b"2" {
             self.title = join_osc_params(&params[1..]);
         } else if code == b"9" {
             self.progress = join_osc_params(&params[1..]);
+        } else if code == program_status::OSC_CODE {
+            self.program_status.receive(&params[1..].join(&b';'), bell_terminated);
         }
     }
 }
@@ -125,7 +130,15 @@ impl LiveTerminal {
         &self.osc.progress
     }
 
-    /// Drop retained OSC title/progress evidence. Called when a new command is
+    pub(crate) fn program_status(&self) -> &ProgramStatusTracker {
+        &self.osc.program_status
+    }
+
+    pub(crate) fn program_status_mut(&mut self) -> &mut ProgramStatusTracker {
+        &mut self.osc.program_status
+    }
+
+    /// Drop retained OSC title/progress/status evidence. Called when a new command is
     /// submitted so a stale title from the previous foreground program can't
     /// leak into the next program's turn detection.
     pub fn clear_osc(&mut self) {

@@ -13,6 +13,7 @@
 //! Recognizers operate on already-rendered, ANSI-stripped screen lines, so they
 //! never deal with escape codes — only with the visible text a human sees.
 
+use crate::state::program_status::ProgramStatus;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
@@ -75,6 +76,25 @@ pub struct TurnExplanation {
     pub matched_rule: Option<String>,
     pub priority: Option<i32>,
     pub reason: Option<String>,
+}
+
+/// Classify a turn. What the program declares about itself beats any reading of
+/// its screen; the recognizer decides when it declares nothing.
+pub(crate) fn explain_turn(
+    recognizer: &dyn TurnRecognizer,
+    input: &TurnInput<'_>,
+    program: Option<ProgramStatus>,
+) -> TurnExplanation {
+    program.map_or_else(|| recognizer.explain_input(input), ProgramStatus::explain)
+}
+
+/// [`explain_turn`] without the evidence.
+pub(crate) fn detect_turn(
+    recognizer: &dyn TurnRecognizer,
+    input: &TurnInput<'_>,
+    program: Option<ProgramStatus>,
+) -> TurnState {
+    program.map_or_else(|| recognizer.detect_input(input), ProgramStatus::state)
 }
 
 /// Reads a rendered screen (ANSI already stripped, one `String` per line) and

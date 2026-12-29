@@ -59,5 +59,6 @@ pub struct RetainedWorkflow {
     pub(crate) screen: Vec<String>,
     pub(crate) osc_title: String,
     pub(crate) osc_progress: String,
+    pub(crate) program_status: Option<crate::state::program_status::ProgramStatus>,
     pub(crate) receipts: std::collections::HashMap<String, PromptRecord>,
 }

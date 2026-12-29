@@ -25,6 +25,8 @@ use tracing::{debug, info, warn};
 
 use crate::state::line_ring::LineRing;
 use crate::state::live_terminal::{LiveTerminal, ScreenUpdate};
+use crate::state::program_status::{ProgramStatus, ProgramTerminal};
+use crate::state::turn::detect_turn;
 
 /// Default terminal dimensions (columns x rows)
 pub const DEFAULT_COLS: u16 = 200;
@@ -382,7 +384,7 @@ struct PromptActivityGate {
 }
 
 impl PromptActivityGate {
-    fn observe(&mut self, live: &LiveTerminal, seq: u64) {
+    fn observe(&mut self, live: &LiveTerminal, seq: u64, program: Option<ProgramStatus>) {
         if !self.submitted
             || self.ambiguous_echo
             || seq <= self.baseline_seq
@@ -396,7 +398,7 @@ impl PromptActivityGate {
             osc_title: live.osc_title(),
             osc_progress: live.osc_progress(),
         };
-        let state = self.recognizer.detect_input(&input);
+        let state = detect_turn(self.recognizer.as_ref(), &input, program);
         if self.blocked_state == Some(state) {
             return;
         }
@@ -410,6 +412,8 @@ impl PromptActivityGate {
     }
 }
 
+#[cfg(all(test, unix))]
+mod program_status_tests;
 #[cfg(test)]
 mod workflow_reader_tests;
 
@@ -423,6 +427,7 @@ fn spawn_pty_reader(
     activity_seq: Arc<AtomicU64>,
     queued_activity_seq: Arc<AtomicU64>,
     prompt_activity: Arc<StdMutex<Option<PromptActivityGate>>>,
+    program_terminal: Option<Arc<ProgramTerminal>>,
 ) {
     thread::spawn(move || {
         let mut buf = [0u8; 4096];
@@ -458,6 +463,11 @@ fn spawn_pty_reader(
                         let mut emu =
                             live.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                         emu.feed(&buf[..n]);
+                        // Here rather than on the next tool call: programs wait
+                        // only briefly for the reply to their status query.
+                        if let Some(terminal) = &program_terminal {
+                            terminal.sync(&mut emu);
+                        }
                         let seq =
                             activity_seq.fetch_add(1, AtomicOrdering::Release).saturating_add(1);
                         if let Some(gate) = prompt_activity
@@ -465,7 +475,10 @@ fn spawn_pty_reader(
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
                             .as_mut()
                         {
-                            gate.observe(&emu, seq);
+                            let program = program_terminal
+                                .as_ref()
+                                .and_then(|terminal| terminal.current(&emu));
+                            gate.observe(&emu, seq, program);
                         }
                         seq
                     };
@@ -538,6 +551,8 @@ pub struct PtyShell {
     pub(crate) prompt_receipts:
         std::collections::HashMap<String, crate::runtime::workflow::PromptRecord>,
     prompt_activity: Arc<StdMutex<Option<PromptActivityGate>>>,
+    /// Identifies the foreground program for `OSC 7501`; `None` where unsupported.
+    program_terminal: Option<Arc<ProgramTerminal>>,
     /// Exit code of the last completed foreground command, parsed from the prompt
     /// marker (`──➤<nonce>:<code>`). `None` until a command finishes, and reset
     /// to `None` while one is running.
@@ -776,6 +791,9 @@ impl PtyShell {
         let discard_throttle = Arc::new(AtomicBool::new(false));
         let prompt_activity = Arc::new(StdMutex::new(None));
 
+        let program_terminal =
+            ProgramTerminal::open(pair.master.as_ref(), child.process_id()).map(Arc::new);
+
         let activity_seq = Arc::new(AtomicU64::new(0));
         let queued_activity_seq = Arc::new(AtomicU64::new(0));
         spawn_pty_reader(
@@ -786,6 +804,7 @@ impl PtyShell {
             activity_seq.clone(),
             queued_activity_seq.clone(),
             prompt_activity.clone(),
+            program_terminal.clone(),
         );
 
         // Create the shell instance
@@ -806,6 +825,7 @@ impl PtyShell {
             queued_activity_seq,
             prompt_receipts: std::collections::HashMap::new(),
             prompt_activity,
+            program_terminal,
             last_exit_code: None,
             max_output_size: MAX_OUTPUT_SIZE,
             output_truncated: false,
@@ -1077,7 +1097,10 @@ impl PtyShell {
             osc_title: live.osc_title(),
             osc_progress: live.osc_progress(),
         };
-        if recognizer.detect_input(&input) != crate::state::turn::TurnState::AwaitingInput {
+        let program = self.program_status(&live);
+        if detect_turn(recognizer.as_ref(), &input, program)
+            != crate::state::turn::TurnState::AwaitingInput
+        {
             return Err(crate::errors::WinxError::InvalidInput(
                 "native prompt requires a running command at a recognized input-ready prompt"
                     .to_string(),
@@ -1105,11 +1128,15 @@ impl PtyShell {
             self.prompt_activity.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let gate = gate.as_mut().ok_or_else(|| anyhow!("prompt activity gate is unavailable"))?;
         let screen = live.snapshot(0);
-        let state = gate.recognizer.detect_input(&crate::state::turn::TurnInput {
-            screen: &screen,
-            osc_title: live.osc_title(),
-            osc_progress: live.osc_progress(),
-        });
+        let state = detect_turn(
+            gate.recognizer.as_ref(),
+            &crate::state::turn::TurnInput {
+                screen: &screen,
+                osc_title: live.osc_title(),
+                osc_progress: live.osc_progress(),
+            },
+            self.program_terminal.as_ref().and_then(|terminal| terminal.current(&live)),
+        );
         gate.blocked_state = matches!(
             state,
             crate::state::turn::TurnState::Busy | crate::state::turn::TurnState::AwaitingApproval
@@ -1131,6 +1158,7 @@ impl PtyShell {
             screen: self.live_snapshot(0),
             osc_title: self.live_osc_title(),
             osc_progress: self.live_osc_progress(),
+            program_status: self.live_program_status(),
             receipts: self.prompt_receipts.clone(),
         }
     }
@@ -1567,6 +1595,15 @@ impl PtyShell {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .osc_progress()
             .to_string()
+    }
+
+    /// Status the foreground program declares about itself (`OSC 7501`).
+    pub(crate) fn live_program_status(&self) -> Option<ProgramStatus> {
+        self.program_status(&self.live.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
+
+    fn program_status(&self, live: &LiveTerminal) -> Option<ProgramStatus> {
+        self.program_terminal.as_ref()?.current(live)
     }
 
     /// Cursor position `(row, col)` on the live screen (0-based), so a piloting
