@@ -8,7 +8,9 @@ use super::matcher::{
     apply_blocks, apply_blocks_with_unescape_retry, closest_snippet, fix_indentation,
 };
 use super::parser::{parse_blocks, SearchReplaceBlock};
-use super::report::{change_summary, operation_result, MAX_DIFF_INPUT_BYTES, MAX_DIFF_LINES};
+use super::report::{
+    change_summary, operation_result, MAX_DIFF_BYTES, MAX_DIFF_INPUT_BYTES, MAX_DIFF_LINES,
+};
 use crate::errors::{Result, WinxError};
 use crate::state::bash_state::BashState;
 
@@ -180,6 +182,45 @@ fn change_summary_collapses_a_huge_diff() {
     let summary = change_summary("", &big).expect("content changed");
     assert!(summary.contains("diff too large to show"));
     assert!(!summary.contains("line 10"));
+}
+
+#[test]
+fn change_summary_clips_a_minified_line_around_the_change() {
+    // No trailing newline: the "\\ No newline" marker splits the `-`/`+` pair.
+    for ending in ["", "\n"] {
+        let line = |value: &str| {
+            format!("{}\"target\":{value}{}{ending}", "é".repeat(20_000), "y".repeat(20_000))
+        };
+        let summary = change_summary(&line("1"), &line("2")).expect("content changed");
+        assert!(summary.len() < 2_000, "{} bytes", summary.len());
+        assert!(summary.contains("\"target\":1"), "{summary}");
+        assert!(summary.contains("\"target\":2"), "{summary}");
+        assert!(summary.contains("bytes]"), "{summary}");
+    }
+}
+
+#[test]
+fn change_summary_caps_the_total_diff_and_reports_the_rest() {
+    let content = |tag: char| {
+        (0..MAX_DIFF_LINES / 2 - 10).fold(String::new(), |mut output, index| {
+            let _ = writeln!(output, "{index}{}", tag.to_string().repeat(1_000));
+            output
+        })
+    };
+    let summary = change_summary(&content('a'), &content('b')).expect("content changed");
+    assert!(summary.len() < MAX_DIFF_BYTES + 200, "{} bytes", summary.len());
+    assert!(summary.contains("more diff lines not shown]"), "{summary}");
+}
+
+#[test]
+fn change_summary_redacts_before_clipping_can_split_a_secret() {
+    // The window opens 80 bytes before the change, inside this key.
+    let key = format!("{}{}", "AKIA", "IOSFODNN7EXAMPLE");
+    let line = |value: &str| {
+        format!("{} {key} {}{value}{}\n", "x".repeat(5_000), "z".repeat(70), "y".repeat(5_000))
+    };
+    let summary = change_summary(&line("1"), &line("2")).expect("content changed");
+    assert!(!summary.contains("EXAMPLE"), "{summary}");
 }
 
 #[test]
