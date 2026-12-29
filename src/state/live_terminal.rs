@@ -14,7 +14,7 @@
 //! which is the right model there: it must keep every line of output, not clip
 //! to a viewport.
 
-use crate::state::program_status::{self, ProgramStatusTracker};
+use crate::state::program_status::{self, ProgramStatus, ProgramStatusTracker, StatusTerminal};
 use std::num::NonZeroU16;
 use vt100::Parser;
 
@@ -95,6 +95,8 @@ pub struct LiveTerminal {
     /// the retained title/progress must survive viewport changes.
     osc_parser: vte::Parser,
     osc: OscSignals,
+    /// Attributes and answers `OSC 7501`; absent for a plain emulator.
+    status_terminal: Option<Box<dyn StatusTerminal>>,
 }
 
 impl LiveTerminal {
@@ -108,6 +110,7 @@ impl LiveTerminal {
             last_snapshot: None,
             osc_parser: vte::Parser::new(),
             osc: OscSignals::default(),
+            status_terminal: None,
         }
     }
 
@@ -116,6 +119,20 @@ impl LiveTerminal {
     pub fn feed(&mut self, bytes: &[u8]) {
         self.osc_parser.advance(&mut self.osc, bytes);
         self.parser.process(bytes);
+        // Here rather than on the next tool call: programs wait only briefly for
+        // the reply to their status query.
+        if let Some(terminal) = &self.status_terminal {
+            self.osc.program_status.sync(terminal.as_ref());
+        }
+    }
+
+    pub(crate) fn attach_status_terminal(&mut self, terminal: Option<Box<dyn StatusTerminal>>) {
+        self.status_terminal = terminal;
+    }
+
+    /// Status the foreground program declares about itself (`OSC 7501`).
+    pub(crate) fn program_status(&self) -> Option<ProgramStatus> {
+        self.osc.program_status.current(self.status_terminal.as_deref()?)
     }
 
     /// The latest OSC 0/2 title, or `""` when none was seen (or the last
@@ -128,14 +145,6 @@ impl LiveTerminal {
     /// `ConEmu` progress reads `4;<state>;<percent>`.
     pub fn osc_progress(&self) -> &str {
         &self.osc.progress
-    }
-
-    pub(crate) fn program_status(&self) -> &ProgramStatusTracker {
-        &self.osc.program_status
-    }
-
-    pub(crate) fn program_status_mut(&mut self) -> &mut ProgramStatusTracker {
-        &mut self.osc.program_status
     }
 
     /// Drop retained OSC title/progress/status evidence. Called when a new command is
