@@ -13,10 +13,10 @@ use crate::types::{ApplyPatch, FileWriteOrEdit, LinePatch, MultiFileEdit, UndoEd
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EditFilesWire {
-    /// Optional explicit operation. Omit it for normal edits; exactly one `mode=undo`
-    /// entry infers `undo`. An explicit value must agree with the listed modes.
-    /// `release_temporary` must be explicit and contain only exact managed helper
-    /// targets observed by `ReadFiles`; requires a capable idle runtime owner.
+    /// Omit for normal edits; exactly one `mode=undo` entry infers `undo`. An explicit
+    /// value must agree with the listed modes. `release_temporary` must be explicit,
+    /// lists only managed helpers observed by `ReadFiles`, and requires a capable
+    /// idle runtime owner.
     #[serde(default)]
     pub operation: Option<EditOperation>,
     /// One unique target per entry. All apply entries are validated before writing begins.
@@ -40,12 +40,10 @@ pub struct EditFilesWire {
 pub struct EditFileWire {
     /// Target path. Relative paths resolve from the session's current shell directory.
     pub file_path: String,
-    /// `line_patch` is the default for an existing file after `ReadFiles`; copy its
-    /// revision and visible coordinates. Reserve `search_replace` for intentional
-    /// text anchoring copied exactly from the current read, use `replace` for new
-    /// files or deliberate whole-file rewrites, and `undo` only as the sole entry
-    /// with its exact `undo_id`. `release_temporary` is valid only with the same
-    /// explicit operation and a fresh revision plus artifact generation.
+    /// `line_patch` is the default for an existing file after `ReadFiles`;
+    /// `search_replace` is for intentional text anchoring; `replace` is for new files
+    /// or whole-file rewrites; `undo` must be the sole entry; `release_temporary`
+    /// needs the same explicit operation.
     pub mode: EditMode,
     /// Required by `replace` and `search_replace`; forbidden by other modes. For
     /// `search_replace`, use one or more exact

@@ -58,24 +58,23 @@ pub(super) struct RequiredRead {
 // `outputSchema`, so
 // `output` carries the delivered text as well instead of leaving the model
 // with byte counts alone. For ChatGPT the text blocks then shrink to a pointer
-// (`result_delivery`). Doc comments here become `outputSchema`
-// descriptions repeated for every tool in `tools/list`; keep them short.
+// (`result_delivery`). Field doc comments here are repeated for every tool in
+// `tools/list`; keep them short. Type-level ones are not advertised.
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ToolResultEnvelope {
     pub status: ToolResultStatus,
     pub tool: String,
     pub message: String,
-    /// The delivered text (command output, file text, diagnostics), joined
-    /// from the text content blocks. Omitted for image-only results and for
-    /// `CodeMap` results whose `files`/`hits` already carry the symbols.
+    /// Delivered text, joined from the text content blocks. Omitted for images and
+    /// when `CodeMap` `files`/`hits` carry the symbols.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error_code: Option<String>,
     pub retryable: bool,
     pub retry_same_call: bool,
-    /// Selected observation allowance, not elapsed time or cancellation.
+    /// Observation allowance, not elapsed time or cancellation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effective_wait: Option<EffectiveWaitResult>,
     #[serde(skip_serializing_if = "Option::is_none")]

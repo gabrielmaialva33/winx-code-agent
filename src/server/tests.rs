@@ -1335,8 +1335,50 @@ mod schema_tests {
             .sum::<usize>();
         assert!(description_bytes <= 4_000, "tool descriptions use {description_bytes} bytes");
 
+        // Some clients put the whole listing in the model context; others truncate
+        // it. Raise this only for a new capability, not for longer prose.
         let serialized = serde_json::to_vec(&tools).expect("serialize tool catalog");
-        assert!(serialized.len() <= 128 * 1024, "tool catalog uses {} bytes", serialized.len());
+        assert!(serialized.len() <= 48 * 1024, "tool catalog uses {} bytes", serialized.len());
+    }
+
+    #[test]
+    fn advertised_schemas_carry_no_annotation_noise() {
+        fn walk(value: &serde_json::Value, tool: &str) {
+            match value {
+                serde_json::Value::Object(map) => {
+                    assert!(
+                        !map.get("default").is_some_and(serde_json::Value::is_null),
+                        "{tool} advertises default: null: {map:?}"
+                    );
+                    if let Some(text) = map.get("description").and_then(|value| value.as_str()) {
+                        assert!(
+                            !text.replace("\n\n", "").contains('\n'),
+                            "{tool} advertises wrapped rustdoc: {text}"
+                        );
+                    }
+                    for child in map.values() {
+                        walk(child, tool);
+                    }
+                }
+                serde_json::Value::Array(items) => {
+                    for child in items {
+                        walk(child, tool);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for tool in winx_tools() {
+            let output = tool.output_schema.as_ref().expect("tool outputSchema");
+            for schema in [tool.input_schema.as_ref(), output.as_ref()] {
+                assert!(!schema.contains_key("description"), "{} repeats itself", tool.name);
+                walk(&serde_json::Value::Object(schema.clone()), &tool.name);
+            }
+        }
+        // A property named `description` is data, not an annotation.
+        let save = winx_tools().into_iter().find(|tool| tool.name == "ContextSave");
+        let save = save.expect("ContextSave catalog entry");
+        assert_eq!(save.input_schema["properties"]["description"]["type"], "string");
     }
 
     /// Validating clients discard a result that misses a required field, so every

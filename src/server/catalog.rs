@@ -24,26 +24,72 @@ pub(super) fn schema_to_input_schema<T: schemars::JsonSchema>(
     // "title" is never touched.
     strip_schema_titles(&mut value);
     strip_unsupported_schema_formats(&mut value);
+    compact_schema_annotations(&mut value);
     match value {
-        Value::Object(map) => Arc::new(map),
+        Value::Object(mut map) => {
+            // The tool description already introduces the whole object.
+            map.remove("description");
+            Arc::new(map)
+        }
         _ => Arc::new(serde_json::Map::new()),
     }
 }
 
-/// Remove integer formats that are valid JSON Schema annotations but rejected
-/// by some MCP clients (notably Claude Code's schema compiler).
+/// Drop annotations that cost every client bytes without telling it anything:
+/// rustdoc line wrapping and `default: null` on fields that are already optional.
+fn compact_schema_annotations(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            if map.get("default").is_some_and(Value::is_null) {
+                map.remove("default");
+            }
+            // A property may itself be named `description`; only text is an annotation.
+            if let Some(Value::String(description)) = map.get_mut("description") {
+                *description = unwrap_doc_lines(description);
+            }
+            for child in map.values_mut() {
+                compact_schema_annotations(child);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                compact_schema_annotations(item);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Join wrapped prose lines; paragraphs stay apart and code fences are untouched.
+fn unwrap_doc_lines(text: &str) -> String {
+    if text.contains("```") {
+        return text.to_string();
+    }
+    text.split("\n\n").map(|part| part.replace('\n', " ")).collect::<Vec<_>>().join("\n\n")
+}
+
+/// Remove numeric formats that are valid JSON Schema annotations but rejected
+/// by some MCP clients (notably Claude Code's schema compiler) or meaningless
+/// outside Rust.
 fn strip_unsupported_schema_formats(value: &mut Value) {
     match value {
         Value::Object(map) => {
-            let unsupported_integer_format =
+            let unsupported_numeric_format =
                 map.get("format").and_then(Value::as_str).is_some_and(|format| {
                     format.starts_with("uint")
                         || matches!(
                             format,
-                            "int8" | "int16" | "int32" | "int64" | "isize" | "usize"
+                            "int8"
+                                | "int16"
+                                | "int32"
+                                | "int64"
+                                | "isize"
+                                | "usize"
+                                | "float"
+                                | "double"
                         )
                 });
-            if unsupported_integer_format {
+            if unsupported_numeric_format {
                 map.remove("format");
             }
             for child in map.values_mut() {
@@ -105,7 +151,9 @@ fn mcp_tool<T: schemars::JsonSchema>(
 }
 
 const WORKSPACE_ROOT_DESCRIPTION: &str =
-    "Exact workspace_root returned by the same Initialize call as thread_id. It names the project session, not a path sandbox; never infer it from a target path. If unsure it is the user's current project, Initialize that project.";
+    "workspace_root returned with thread_id by Initialize: a project identity, not a path sandbox. Never infer it from a target path; if unsure it is the user's current project, Initialize that project.";
+const THREAD_ID_DESCRIPTION: &str =
+    "thread_id returned with workspace_root by Initialize. Never borrow one from another chat or project.";
 
 fn with_workspace_binding(
     schema: Arc<serde_json::Map<String, Value>>,
@@ -124,13 +172,9 @@ fn with_workspace_binding(
             }),
         );
         if let Some(Value::Object(thread_id)) = properties.get_mut("thread_id") {
-            thread_id.insert(
-                "description".to_string(),
-                Value::String(
-                    "Exact thread_id returned by the same Initialize call as workspace_root. Never borrow one from another chat or project."
-                        .to_string(),
-                ),
-            );
+            thread_id.insert("description".to_string(), Value::from(THREAD_ID_DESCRIPTION));
+            // Required below, so an advertised empty default would be misleading.
+            thread_id.remove("default");
         }
     }
     let required = schema.entry("required".to_string()).or_insert_with(|| Value::Array(Vec::new()));
@@ -166,7 +210,7 @@ fn bash_command_input_schema() -> Arc<serde_json::Map<String, Value>> {
             wait.insert(
                 "description".to_string(),
                 Value::String(
-                    "Observation allowance in seconds, not process lifetime. Omitted/null selects a policy default; explicit finite nonnegative values, including zero, are never increased. return_early defaults to 0.25 s and caps at 5 s. Synchronous adaptive defaults: 15 s local/unknown or Claude HTTP, 50 s ChatGPT/Codex HTTP. Synchronous ceilings: 60 s local/unknown, 50 s ChatGPT/Codex HTTP, 90 s Claude HTTP. Negotiated Tasks use a short inline promotion window."
+                    "Observation allowance in seconds, not process lifetime. Omitted/null uses the policy default; explicit values, including zero, are never increased. return_early: default 0.25, cap 5. adaptive: default 15 (50 on ChatGPT/Codex HTTP). Synchronous ceilings: 60 local/unknown, 50 ChatGPT/Codex HTTP, 90 Claude HTTP. Negotiated Tasks use a short inline promotion window."
                         .to_string(),
                 ),
             );
@@ -177,7 +221,7 @@ fn bash_command_input_schema() -> Arc<serde_json::Map<String, Value>> {
                 "type": "string",
                 "enum": ["adaptive", "return_early", "until_complete"],
                 "default": "adaptive",
-                "description": "Execution delivery policy. adaptive uses a bounded inline allowance and may promote a running foreground Command to a negotiated MCP Task. return_early never creates a Task or changes policy; its cap is 5 seconds. until_complete is valid only for a finite foreground Command: use a Task when supported, otherwise the policy/client synchronous ceiling. Expiring an observation wait does not cancel the process."
+                "description": "adaptive waits a bounded time and may promote a running foreground command to a negotiated MCP Task. return_early never creates a Task. until_complete is only for a finite foreground command: a Task when supported, otherwise the synchronous ceiling. An expired wait does not cancel the process."
             }),
         );
     }
@@ -290,8 +334,27 @@ fn verify_edit_input_schema() -> Arc<serde_json::Map<String, Value>> {
 }
 
 fn with_output_schema<T: schemars::JsonSchema>(mut tool: Tool) -> Tool {
-    tool.output_schema = Some(schema_to_input_schema::<T>());
+    let mut schema = Arc::unwrap_or_clone(schema_to_input_schema::<T>());
+    // Results carry self-explanatory field names, and this schema is repeated for
+    // every tool: keep the types plus the top-level field notes, drop the rest.
+    if let Some(definitions) = schema.get_mut("$defs") {
+        strip_schema_descriptions(definitions);
+    }
+    tool.output_schema = Some(Arc::new(schema));
     tool
+}
+
+fn strip_schema_descriptions(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            if map.get("description").is_some_and(Value::is_string) {
+                map.remove("description");
+            }
+            map.values_mut().for_each(strip_schema_descriptions);
+        }
+        Value::Array(items) => items.iter_mut().for_each(strip_schema_descriptions),
+        _ => {}
+    }
 }
 
 const INITIALIZE_DESCRIPTION: &str =

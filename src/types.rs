@@ -68,36 +68,25 @@ fn fnv1a_32(s: &str) -> u32 {
     hash
 }
 
-/// Type of shell environment initialization
-///
-/// This enum represents the different ways the Initialize tool can be called,
-/// depending on the current state of the conversation and what the user is requesting.
+// Doc comments on wire types become schema descriptions that every client pays
+// for in `tools/list`: say only what a caller needs to build a correct call.
+
+/// Why `Initialize` is being called.
 #[derive(Debug, Serialize, Deserialize, JsonSchema, Clone, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum InitializeType {
-    /// Initial call at the start of a conversation
-    ///
-    /// This should be used for the first Initialize call in a conversation.
-    /// It sets up a new shell environment with the specified parameters.
+    /// First call in a conversation.
     FirstCall,
 
-    /// User requested to change the mode
-    ///
-    /// This should be used when the user asks to switch between modes
-    /// (e.g., from "wcgw" to "architect" or "`code_writer`").
+    /// The user asked to switch mode.
     UserAskedModeChange,
 
-    /// Reset the shell environment due to issues
-    ///
-    /// This should be used only after `BashCommand` reports a shell-runtime failure.
-    /// A repeated reset inside the recovery cooldown preserves the current PTY
-    /// unless a new runtime failure was observed.
+    /// Only after `BashCommand` reports a shell-runtime failure. A repeated reset
+    /// inside the recovery cooldown keeps the current PTY unless a new runtime
+    /// failure was observed.
     ResetShell,
 
-    /// User requested to change the workspace
-    ///
-    /// This should be used when the user asks to switch to a different
-    /// workspace or project directory during the conversation.
+    /// The user asked to switch to another workspace or project.
     UserAskedChangeWorkspace,
 
     /// Probe an existing session's workspace, cwd, mode, runtime and command
@@ -157,8 +146,7 @@ impl JsonSchema for ModeName {
     fn json_schema(_gen: &mut schemars::SchemaGenerator) -> schemars::Schema {
         schemars::json_schema!({
             "type": "string",
-            "enum": ["wcgw", "architect", "code_writer"],
-            "description": "Shell mode: wcgw (full), architect (read-only), code_writer (custom)"
+            "enum": ["wcgw", "architect", "code_writer"]
         })
     }
 }
@@ -285,67 +273,40 @@ fn command_has_prefix(cmd: &str, allowed: &str) -> bool {
         || cmd.strip_prefix(allowed).is_some_and(|rest| rest.starts_with(char::is_whitespace))
 }
 
-/// Parameters for initializing the shell environment
-///
-/// This struct represents the parameters needed to initialize or update the shell environment.
-/// It is used by the Initialize tool, which must be called before any other shell tools.
+/// Parameters for the `Initialize` tool, called before any other stateful tool.
 #[derive(Debug, Serialize, Deserialize, JsonSchema, Clone)]
 pub struct Initialize {
-    /// Initialization type, indicating the purpose of the call
-    ///
-    /// - `FirstCall`: Initial setup for a new conversation
-    /// - `UserAskedModeChange`: User requested to change the mode during a conversation
-    /// - `ResetShell`: Reset the shell if it's not working properly
-    /// - `UserAskedChangeWorkspace`: User requested to change the workspace during a conversation
-    /// - `Status`: Read-only probe of the bound session (workspace, cwd, mode, runtime, running command); never mutates
+    /// Purpose of the call.
     #[serde(rename = "type")]
     #[serde(default = "default_init_type")]
     pub init_type: InitializeType,
 
-    /// Path to the workspace directory or file
-    ///
-    /// Local transports accept an absolute path or one relative to the current directory.
-    /// Remote HTTP sessions require an absolute path so the project identity is unambiguous.
-    /// If it's a file, the parent directory will be used as the workspace.
-    /// If it doesn't exist and is an absolute path, it will be created.
-    /// If it's a relative path and doesn't exist, an error will be returned.
+    /// Workspace directory, or a file whose parent becomes the workspace. Remote
+    /// HTTP requires an absolute path; local transports also accept one relative to
+    /// the current directory. A missing absolute path is created; a missing relative
+    /// path is an error.
     pub any_workspace_path: String,
 
-    /// List of files to read initially
-    ///
-    /// These files can be absolute paths or paths relative to the workspace.
-    /// They will be read and their contents provided in the response.
+    /// Files to return in the response, absolute or relative to the workspace.
     #[serde(default)]
     pub initial_files_to_read: Vec<String>,
 
-    /// ID of a task to resume
-    ///
-    /// If provided during a `first_call`, the task with this ID will be resumed.
-    /// This allows continuing a conversation from a previous session.
+    /// With `first_call`, resume the saved task with this ID.
     #[serde(default = "String::new")]
     #[serde(deserialize_with = "deserialize_string_or_null")]
     pub task_id_to_resume: String,
 
-    /// Mode name for the shell environment
-    ///
-    /// - `wcgw`: Full permissions (default)
-    /// - `architect`: Restricted permissions, read-only
-    /// - `code_writer`: Custom permissions for code writing
+    /// `wcgw`: full permissions; `architect`: read-only; `code_writer`: limited by
+    /// `code_writer_config`.
     #[serde(default = "default_mode_name")]
     pub mode_name: ModeName,
 
-    /// ID of the thread session
-    ///
-    /// If not provided for a `first_call`, a new ID will be generated.
-    /// This ID must be included in all subsequent tool calls.
+    /// Omit on `first_call` to generate one; pass the returned ID in every later call.
     #[serde(default)]
     #[serde(deserialize_with = "deserialize_string_or_null")]
     pub thread_id: String,
 
-    /// Configuration for `code_writer` mode
-    ///
-    /// Only used when `mode_name` is "`code_writer`".
-    /// Specifies allowed commands and file globs for writing/editing.
+    /// Commands and editable file globs allowed in `code_writer` mode; unused otherwise.
     #[serde(default)]
     #[serde(deserialize_with = "deserialize_code_writer_config")]
     pub code_writer_config: Option<CodeWriterConfig>,
@@ -475,8 +436,8 @@ impl JsonSchema for Modes {
     }
 }
 
-/// Special key types for shell interaction
-/// Matches wcgw Python's Specials enum exactly
+/// Keys accepted by `send_specials`.
+// Matches wcgw Python's Specials enum exactly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum SpecialKey {
     Enter,
@@ -496,19 +457,14 @@ pub enum SpecialKey {
     CtrlZ,
 }
 
-/// Parameters for the `ReadFiles` tool
-///
-/// This struct represents the parameters needed to read one or more files.
-/// Line ranges can be specified in the path itself (e.g., "file.rs:10-20").
+/// Parameters for the `ReadFiles` tool.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct ReadFiles {
-    /// List of file paths to read.
-    /// Supports line range syntax: "file.rs:10-20" for lines 10-20,
-    /// "file.rs:10-" for line 10 onwards, "file.rs:-20" for first 20 lines.
-    /// Or use `file.rs#symbol`, `file.rs#Type::method`, `file.py#Class.method`
-    /// to read definition ranges including attached docs, attributes and decorators.
-    /// Existing literal filenames containing # win; otherwise the last # selects
-    /// the symbol. Do not combine symbol selection with a numeric range. Up to 8
+    /// Paths, each with an optional selector. Lines: `file.rs:10-20`, `file.rs:10-`
+    /// (to the end), `file.rs:-20` (first 20). Definitions with their docs,
+    /// attributes and decorators: `file.rs#symbol`, `file.rs#Type::method`,
+    /// `file.py#Class.method`. Never combine both. Existing literal filenames
+    /// containing # win; otherwise the last # selects the symbol. Up to 8
     /// definitions are read; more matches return bounded candidates and a plain-file
     /// nextAction. Failed resolution never silently returns the whole file.
     pub file_paths: Vec<String>,
@@ -640,31 +596,25 @@ fn default_true() -> bool {
     true
 }
 
-/// Types of actions that can be performed with the `BashCommand` tool
+/// One `BashCommand` action, selected by `type`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum BashCommandAction {
-    /// Execute a shell command
+    /// Run a shell command.
     Command {
         command: String,
         #[serde(default)]
         is_background: bool,
-        /// Opt out of the single-top-level-statement guard. By default winx
-        /// rejects multi-statement commands (`a; b`, `a && b; c`, etc.) so the
-        /// agent has to be explicit about what it's running. Set this to true
-        /// when you knowingly want to run a composite command without
-        /// wrapping it in `bash -lc '...'`.
+        /// Needed for several statements on one line (`a; b`), rejected otherwise.
+        /// In bash, `a && b` and one statement per line work without it; PowerShell
+        /// needs it for any chaining.
         #[serde(default)]
         allow_multi: bool,
     },
 
-    /// Check the status of a running command.
-    ///
-    /// By default returns only what changed since the previous call — agents
-    /// driving long-lived TUIs do not need the cumulative buffer on every poll.
-    /// Set `verbose: true` to receive a fresh snapshot regardless of the dedup
-    /// hash, or `scrollback_lines: Some(N)` to also pull the last N lines from
-    /// the PTY ringbuffer.
+    /// Check a running command. Returns only what changed since the previous call;
+    /// `verbose` returns a fresh snapshot and `scrollback_lines` adds the last N
+    /// lines of the PTY buffer.
     StatusCheck {
         #[serde(default = "default_true")]
         status_check: bool,
@@ -675,12 +625,9 @@ pub enum BashCommandAction {
         verbose: bool,
     },
 
-    /// Send text to a running command. Set `submit` to true to append a carriage
-    /// return after the bytes so the target program receives the input as a
-    /// completed line (matches what hitting Enter would do in a TUI).
+    /// Type text into a running command; `submit` presses Enter afterwards.
     SendText {
-        /// Text to type into the running program. Must be non-empty: to press
-        /// Enter alone, use `send_specials: ["Enter"]` instead.
+        /// Non-empty; to press Enter alone use `send_specials: ["Enter"]`.
         #[schemars(length(min = 1))]
         send_text: String,
         bg_command_id: Option<String>,
@@ -688,8 +635,7 @@ pub enum BashCommandAction {
         submit: bool,
     },
 
-    /// Send special keys to a running command. `submit` works the same as in
-    /// `SendText`.
+    /// Send special keys to a running command; `submit` presses Enter afterwards.
     SendSpecials {
         send_specials: Vec<SpecialKey>,
         bg_command_id: Option<String>,
@@ -697,8 +643,7 @@ pub enum BashCommandAction {
         submit: bool,
     },
 
-    /// Send ASCII characters to a running command. `submit` works the same as in
-    /// `SendText`.
+    /// Send ASCII codes to a running command; `submit` presses Enter afterwards.
     SendAscii {
         send_ascii: Vec<u8>,
         bg_command_id: Option<String>,
@@ -706,56 +651,45 @@ pub enum BashCommandAction {
         submit: bool,
     },
 
-    /// Snapshot the live, stable screen of a shell's terminal: the consolidated
-    /// view a human would see right now (cursor moves, redraws, alternate-screen
-    /// and synchronized-output already applied), ANSI stripped. Unlike
-    /// `status_check`, it never stacks redraw generations and never waits — a
-    /// point-in-time photo, ideal for reading an interactive TUI's current frame
-    /// (the `claude` CLI, vim, htop, fzf).
+    /// Snapshot the terminal as a human sees it right now, ANSI stripped. Unlike
+    /// `status_check` it never waits or stacks redraws: use it to read a TUI's
+    /// current frame.
     Screen {
         #[serde(default = "default_true")]
         screen: bool,
         bg_command_id: Option<String>,
-        /// Last N visible lines to return (0 or omitted = full screen buffer).
+        /// Last N visible lines (0 or omitted = full screen).
         #[serde(default)]
         lines: Option<usize>,
-        /// When true, return only the lines that CHANGED since the last `screen`
-        /// look (big token savings when polling a TUI frame-by-frame) instead of
-        /// the whole frame. First look, or a large change, still returns full.
+        /// Return only lines changed since the last `screen`; the first look or a
+        /// large change still returns the full frame.
         #[serde(default)]
         diff: bool,
     },
 
-    /// Block until an interactive TUI finishes its turn and is ready for input.
-    /// Combines generic quiescence (the screen stopped changing for `quiet_ms`)
-    /// with a per-app recognizer, then returns the stable snapshot plus the
-    /// detected turn state (`busy` / `awaiting_input` / `awaiting_approval`).
+    /// Wait for an interactive TUI to finish its turn, using screen quiescence and a
+    /// per-app recognizer; returns the snapshot and the turn state (`busy`,
+    /// `awaiting_input` or `awaiting_approval`).
     WaitForTurn {
         #[serde(default = "default_true")]
         wait_for_turn: bool,
         bg_command_id: Option<String>,
-        /// Recognizer hint: `auto` (default, claude+codex), `generic`, or any
-        /// bundled agent-manifest id/alias — `claude`, `codex`, `gemini`,
-        /// `antigravity` (aka `agy`), `cursor`, `opencode`, `copilot`, `grok`,
-        /// `amp`, `droid`, `kimi`, `pi`, `qwen`, and more.
+        /// `auto` (default, claude+codex), `generic`, or an agent id: claude, codex,
+        /// gemini, antigravity, cursor, opencode, copilot, grok, amp, droid, kimi,
+        /// pi, qwen and more.
         #[serde(default)]
         recognizer: Option<String>,
-        /// Quiet window in ms — the screen must be unchanged this long to count
-        /// as idle (default 600).
+        /// Milliseconds without screen changes that count as idle (default 600).
         #[serde(default)]
         quiet_ms: Option<u64>,
-        /// Hard cap in seconds before returning regardless (default 30).
+        /// Hard cap in seconds (default 30).
         #[serde(default)]
         timeout_seconds: Option<f32>,
-        /// Visible lines to return in the final snapshot (0 or omitted = full).
+        /// Visible lines in the final snapshot (0 or omitted = full).
         #[serde(default)]
         lines: Option<usize>,
-        /// By default `wait_for_turn` returns as soon as it confirms the app is
-        /// actively working (`busy`), instead of blocking until the turn ends or
-        /// `timeout_seconds` elapses — so a long-running child never pins the
-        /// caller for the whole cap (poll again to keep watching). Set this to
-        /// true for the old behavior: block *through* `busy` until the app is
-        /// ready for input (or the timeout fires).
+        /// By default the call returns once the app is confirmed `busy`; poll again to
+        /// keep watching. True keeps waiting until it is ready for input or times out.
         #[serde(default)]
         wait_through_busy: bool,
     },
@@ -794,7 +728,7 @@ pub enum BashWaitPolicy {
 /// Parameters for the `BashCommand` tool
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct BashCommand {
-    /// The action to perform (command, status check, etc.)
+    /// The action to perform.
     pub action_json: BashCommandAction,
 
     /// Observation allowance in seconds, not process lifetime. Explicit values
@@ -1128,34 +1062,19 @@ pub struct UndoEdit {
     pub thread_id: String,
 }
 
-/// Parameters for the `ContextSave` tool
-///
-/// This struct represents the parameters needed to save context information
-/// about a task, including file contents from specified globs.
+/// Parameters for the `ContextSave` tool.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ContextSave {
-    /// Unique identifier for the task
-    ///
-    /// This should be a unique string that identifies the task. It can be
-    /// a random 3-word identifier or a user-provided value.
+    /// Unique task ID: the user's value, or a random 3-word identifier.
     pub id: String,
 
-    /// Root path of the project
-    ///
-    /// This should be an absolute path to the project root. If empty, no
-    /// project root will be used.
+    /// Absolute project root; empty for none.
     pub project_root_path: String,
 
-    /// Description of the task
-    ///
-    /// This should contain a detailed description of the task, including
-    /// relevant context, problems, and objectives.
+    /// Detailed task description: relevant context, problems and objectives.
     pub description: String,
 
-    /// List of file glob patterns
-    ///
-    /// These glob patterns identify the files that should be included in
-    /// the saved context. Patterns can be absolute or relative to the project root.
+    /// Globs of files to include, absolute or relative to the project root.
     pub relevant_file_globs: Vec<String>,
 
     /// Optional thread ID identifying the shell session to operate on. When
@@ -1164,14 +1083,10 @@ pub struct ContextSave {
     pub thread_id: String,
 }
 
-/// Parameters for the `ReadImage` tool
-///
-/// This struct represents the parameters needed to read an image file.
+/// Parameters for the `ReadImage` tool.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ReadImage {
-    /// Path to the image file to read
-    ///
-    /// This can be an absolute path or a path relative to the current working directory.
+    /// Image path, absolute or relative to the current working directory.
     pub file_path: String,
 
     /// Optional thread ID identifying the shell session to operate on. When
@@ -1179,9 +1094,7 @@ pub struct ReadImage {
     #[serde(default)]
     pub thread_id: String,
 
-    /// Deliver the image again even when the unchanged bytes were already sent
-    /// in this live session. Leave false for normal agent use so accidental
-    /// repeated calls do not resend a multi-megabyte image.
+    /// Resend an unchanged image already sent in this session. Leave false for normal use.
     #[serde(default)]
     pub force: bool,
 }
@@ -1206,14 +1119,11 @@ pub enum CodeMapOperation {
 /// syntax navigation plus optional Eulix call graph operations.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct CodeMap {
-    /// `outline` (symbols in a file, or a ranked repo symbol map for a directory)
-    /// `references` (definition + uses), or optional `callers` / `callees` / `impact`.
+    /// Navigation to run.
     pub operation: CodeMapOperation,
 
-    /// For `outline`: the file or directory to map (empty or a directory = a
-    /// ranked repo symbol map). For `references`: the directory or file to search
-    /// under (empty = the whole workspace). Relative paths resolve against the
-    /// workspace.
+    /// File or directory to map (`outline`) or to search under (`references`).
+    /// Empty = the whole workspace; relative paths resolve against it.
     #[serde(default)]
     pub path: String,
 
@@ -1227,9 +1137,8 @@ pub struct CodeMap {
     #[serde(default)]
     pub max_results: usize,
 
-    /// Optional task focus used to rank directory maps. Short symbol names,
-    /// paths, or a concise topic work best. Ignored by single-file outlines and
-    /// reference searches.
+    /// Optional focus used to rank directory maps: short symbol names, paths, or a
+    /// concise topic. Ignored by single-file outlines and reference searches.
     #[serde(default)]
     pub query: String,
 
