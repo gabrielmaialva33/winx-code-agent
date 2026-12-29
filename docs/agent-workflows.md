@@ -49,6 +49,11 @@ fallback or unknown reason, and observation metadata. Detection uses the complet
 recognition input, independently of presentation line limits. An explicit manifest
 `Unknown` remains authoritative.
 
+On Linux and macOS, a program that reports its own status through `OSC 7501` (Claude Code,
+Antigravity and OpenCode do) overrides the recognizer, with source `program` and the
+reported state in the reason. Winx answers the support query of a raw-mode foreground
+program, never of the shell, and drops the status when that program leaves the foreground.
+
 Observation does not consume the legacy `BashCommand` output or screen delivery cursor.
 Monitoring and an existing status-check client can coexist.
 
