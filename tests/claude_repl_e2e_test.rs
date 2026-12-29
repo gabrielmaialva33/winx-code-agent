@@ -21,7 +21,7 @@ use std::time::Duration;
 use tempfile::TempDir;
 use tokio::sync::Mutex;
 
-use winx_code_agent::errors::Result;
+use winx_code_agent::errors::{Result, WinxError};
 use winx_code_agent::state::bash_state::BashState;
 use winx_code_agent::tools::bash_command::handle_tool_call;
 use winx_code_agent::types::{
@@ -61,12 +61,12 @@ async fn wait_turn(
     .await
 }
 
-async fn press_enter(state: &Arc<Mutex<Option<BashState>>>, bg: &str) -> Result<()> {
+async fn press(state: &Arc<Mutex<Option<BashState>>>, bg: &str, key: SpecialKey) -> Result<()> {
     handle_tool_call(
         state,
         cmd(
             BashCommandAction::SendSpecials {
-                send_specials: vec![SpecialKey::Enter],
+                send_specials: vec![key],
                 bg_command_id: Some(bg.to_string()),
                 submit: false,
             },
@@ -75,6 +75,36 @@ async fn press_enter(state: &Arc<Mutex<Option<BashState>>>, bg: &str) -> Result<
     )
     .await
     .map(|_| ())
+}
+
+async fn read_screen(state: &Arc<Mutex<Option<BashState>>>, bg: &str) -> Result<String> {
+    handle_tool_call(
+        state,
+        cmd(
+            BashCommandAction::Screen {
+                screen: true,
+                bg_command_id: Some(bg.to_string()),
+                lines: None,
+                diff: false,
+            },
+            None,
+        ),
+    )
+    .await
+}
+
+/// Move the dialog cursor to its "Yes" option and confirm it. The default
+/// option has changed between Claude Code releases, so never assume it.
+async fn accept_trust_dialog(state: &Arc<Mutex<Option<BashState>>>, bg: &str) -> Result<()> {
+    for _ in 0..4 {
+        let screen = read_screen(state, bg).await?;
+        if screen.lines().any(|line| line.contains('❯') && line.contains("Yes")) {
+            return press(state, bg, SpecialKey::Enter).await;
+        }
+        press(state, bg, SpecialKey::KeyDown).await?;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    Err(WinxError::InvalidInput("the trust dialog never highlighted its Yes option".into()))
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -110,22 +140,24 @@ async fn pilot_claude_repl_through_winx() -> Result<()> {
 
     // 2. Wait for boot. On a fresh directory claude first asks to trust the
     //    folder — a real approval dialog the recognizer reports as
-    //    `awaiting_approval`. Accept the highlighted default (1. Yes) with Enter.
+    //    `awaiting_approval`. It only concerns this test's empty directory.
     let boot = wait_turn(&state, &bg, 45.0).await?;
     println!("[e2e] boot turn:\n{boot}\n");
-    if boot.contains("awaiting_approval") || boot.contains("trust this folder") {
+    if boot.contains("awaiting_approval") {
         println!("[e2e] confirming trust-folder prompt");
-        press_enter(&state, &bg).await?;
+        accept_trust_dialog(&state, &bg).await?;
         let idle = wait_turn(&state, &bg, 30.0).await?;
         println!("[e2e] post-trust turn:\n{idle}\n");
     }
 
-    // 3. Send a prompt and submit it.
+    // 3. Send a prompt and submit it. The answer must not appear in the prompt,
+    //    which stays on the screen too.
     handle_tool_call(
         &state,
         cmd(
             BashCommandAction::SendText {
-                send_text: "Responda com exatamente uma palavra, em maiúsculas: PONG".to_string(),
+                send_text: "Troque a letra I por O na palavra PING e responda só com o resultado"
+                    .to_string(),
                 bg_command_id: Some(bg.clone()),
                 submit: true,
             },
@@ -139,19 +171,7 @@ async fn pilot_claude_repl_through_winx() -> Result<()> {
     println!("[e2e] answer turn:\n{answer_turn}\n");
 
     // 5. Read the stable screen and confirm the answer is there.
-    let screen = handle_tool_call(
-        &state,
-        cmd(
-            BashCommandAction::Screen {
-                screen: true,
-                bg_command_id: Some(bg.clone()),
-                lines: None,
-                diff: false,
-            },
-            None,
-        ),
-    )
-    .await?;
+    let screen = read_screen(&state, &bg).await?;
     println!("[e2e] final screen:\n{screen}\n");
     assert!(
         screen.contains("PONG") || answer_turn.contains("PONG"),
