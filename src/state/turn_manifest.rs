@@ -3,7 +3,7 @@
 //!
 //! This is a port of herdr's agent-detection engine
 //! (<https://github.com/herdrdev/herdr>, `src/detect/manifest.rs`, Apache-2.0;
-//! vendored at commit `0cbd1a5aa847ab767334938e3bc858c68e613d70`), trimmed to
+//! vendored at commit `fc0f99a5c54e40e60270c4f91c20ebaef03bb924`), trimmed to
 //! what winx needs: the bundled manifests in `agent_manifests/` (see the
 //! attribution README there), an optional local override directory, and the
 //! rule/region/gate evaluation semantics — no remote manifest updates.
@@ -237,6 +237,7 @@ const BUNDLED_MANIFESTS: &[&str] = &[
     include_str!("agent_manifests/kilo.toml"),
     include_str!("agent_manifests/kimi.toml"),
     include_str!("agent_manifests/kiro.toml"),
+    include_str!("agent_manifests/letta.toml"),
     include_str!("agent_manifests/maki.toml"),
     include_str!("agent_manifests/muse.toml"),
     include_str!("agent_manifests/opencode.toml"),
@@ -929,6 +930,34 @@ mod tests {
         let claude = manifest_for("claude").expect("claude manifest");
         let screen = "⏺ Bash(rm -rf /tmp/x)\nDo you want to proceed?\n❯ 1. Yes\n  2. No, and tell Claude what to do differently";
         assert_eq!(claude.detect(input(screen)).state, TurnState::AwaitingApproval);
+    }
+
+    #[test]
+    fn claude_background_shells_do_not_keep_a_finished_turn_busy() {
+        let claude = manifest_for("claude").expect("claude manifest");
+        let screen = "● Started the server.\n──────────\n❯ \n──────────\n  ⏵⏵ bypass permissions on · 2 shells · ↓ to manage";
+        assert_eq!(claude.detect(input(screen)).state, TurnState::AwaitingInput);
+    }
+
+    #[test]
+    fn claude_question_in_a_named_session_is_approval() {
+        let claude = manifest_for("claude").expect("claude manifest");
+        let screen = "Which option?\n❯ 1. First\n  2. Second\n\nEnter to select · ↑/↓ to navigate · Esc to cancel\n──────────── my-session ──";
+        assert_eq!(claude.detect(input(screen)).state, TurnState::AwaitingApproval);
+    }
+
+    #[test]
+    fn codex_working_timer_counts_without_the_default_interrupt_key() {
+        let codex = manifest_for("codex").expect("codex manifest");
+        let screen = "• Exploring the repo (1m 12s • ctrl+x to interrupt)\n\n› queued prompt";
+        assert_eq!(codex.detect(input(screen)).state, TurnState::Busy);
+    }
+
+    #[test]
+    fn letta_is_recognized() {
+        let letta = manifest_for("letta-code").expect("letta manifest");
+        let screen = "Run this command?\n  rm -rf build\nEnter to select · Esc to cancel";
+        assert_eq!(letta.detect(input(screen)).state, TurnState::AwaitingApproval);
     }
 
     #[test]
